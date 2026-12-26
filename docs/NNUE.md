@@ -431,6 +431,7 @@ paths are NEON. The paths are chosen at compile time from the target's features:
 | | `portable` | anything else, Debug | widening `@Vector` multiply |
 | L2 | `pairs` | x86 (SSE2, AVX2 or AVX-512BW) | `pmaddwd` |
 | | | wasm simd128 | `i32x4.dot_i16x8_s` |
+| | `long` | AArch64 | `smlal` |
 | | `wide` | anything else, Debug | `@Vector` i32 multiply |
 | dual activation, L3 | | all | `@Vector` i32 |
 
@@ -486,10 +487,13 @@ the result does not depend on the target:
   micro-operations on Intel). An activation is at most 8192 and a weight at most 2047, so both fit
   an i16 and the sum of two products fits an i32. L1 output `j` contributes two L2 inputs, its
   CReLU value and its square, so `Prepared` stores their weights side by side for each L2 output,
-  and one `pmaddwd` with the pair `(value, square)` in every lane adds both. AArch64 gains nothing
-  from it (`smlal` handles as many lanes as `mla`), and keeps the i32 multiplies. About 12 of the
+  and one `pmaddwd` with the pair `(value, square)` in every lane adds both. About 12 of the
   16 L1 outputs are non-zero on the bench positions, too many for skipping the zeros to pay for
   the unpredictable loop.
+
+- **L2, `long`.** `smlal` multiplies i16 lanes into i32 sums, four at a time like the i32 `mla`,
+  but a Neoverse N1 starts one `smlal` per cycle and one `mla` of four lanes every two cycles
+  (measured: 1.01 and 0.50 per cycle). `Prepared` stores the weights as i16, column by column.
 
 ### Performance
 
@@ -529,8 +533,8 @@ dense network timed the way the first line is, before and after:
 - **Pairwise, 64 ns to 48 ns.** It clamped both factors, multiplied, added and shifted in 16 bits.
 - L2 and L3 are unchanged, 26 to 29 ns.
 
-A later change (the `pairs` L2 and the wasm paths) left the M4 where it was, since AArch64 keeps
-the `wide` L2: 150 ns per evaluation on Dianguang-3, the default net at the time (84.6 of 256
+A later change (the `pairs` L2 and the wasm paths) left the M4 where it was, since AArch64 kept
+the `wide` L2 then: 150 ns per evaluation on Dianguang-3, the default net at the time (84.6 of 256
 blocks non-zero; pairwise 33 ns, L1 63 ns of which the search 17 ns, L2 and L3 29 ns). It is for
 x86 and wasm. A Zen 4 server CPU, the same net, three alternating runs, node counts and checksums
 equal:
@@ -617,8 +621,10 @@ the measurement that decided it:
 
 - **Partial sums in the `pairs` L2**, four of them: 18.4 to 18.7 ns on the Zen 4 server CPU at
   512 bits (where LLVM merges `pmaddwd` and the addition into `vpdpwssd`), 19.4 to 19.8 at 256.
-- **16-bit L2 weights on AArch64** (`smlal`, half the weight loads): 28.3 ns against 29.2, and no
-  more nodes per second. L2 there is limited by the multiplier, not by loads.
+- **16-bit L2 weights on AArch64** (`smlal`, half the weight loads) were left out at first: 28.3 ns
+  against 29.2 on the M4, and no more nodes per second. On a two-core Neoverse N1 L2 and L3 take
+  127 ns instead of 230 and a whole evaluation 623 ns instead of 710, so they are used now.
+- **Unrolling the pairwise step four times**: 153.5 ns against 151 on the Neoverse N1.
 
 ### Accumulator kernels
 
@@ -687,9 +693,9 @@ On Apple Silicon the x86 paths up to AVX2 run under Rosetta: add `-Dtarget=x86_6
 
 | Build | Pairwise | L1 | L2 | Executed |
 |---|---|---|---|---|
-| Apple Silicon | `umull` | `sdot` | `wide` | yes, natively |
-| AArch64 without dotprod (`-Dcpu=generic`, `-Dcpu=apple_m4-dotprod`) | `umull` | `extadd` | `wide` | yes, natively |
-| AArch64 with SVE (`-Dcpu=neoverse_v1`) | `umull` | `sdot` | `wide` | in CI only, by the native build of the job `tiers` when its AArch64 runner has SVE: the same NEON code as on Apple Silicon. No development machine has SVE |
+| Apple Silicon | `umull` | `sdot` | `long` | yes, natively |
+| AArch64 without dotprod (`-Dcpu=generic`, `-Dcpu=apple_m4-dotprod`) | `umull` | `extadd` | `long` | yes, natively |
+| AArch64 with SVE (`-Dcpu=neoverse_v1`) | `umull` | `sdot` | `long` | in CI only, by the native build of the job `tiers` when its AArch64 runner has SVE: the same NEON code as on Apple Silicon. No development machine has SVE |
 | x86 AVX2 (`haswell`) | `mulhrs`, 256 bits | `maddubs`, 256 bits | `pairs`, 256 bits | yes, under Rosetta and on a Zen 4 server CPU |
 | x86 SSSE3 (`nehalem`) | `mulhrs`, 128 bits | `maddubs`, 128 bits | `pairs`, 128 bits | yes, under Rosetta and on a Zen 4 server CPU |
 | x86 SSE2 (`x86_64`) | `portable` | `portable` | `pairs`, 128 bits | yes, under Rosetta and on a Zen 4 server CPU |
