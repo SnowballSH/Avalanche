@@ -181,8 +181,10 @@ else
 
 const PAIR_PRODUCTS_INTRINSIC = arch.pair_products_intrinsic(8 * VECTOR_BYTES);
 
-pub const L2_PATH: enum { pairs, long, wide } = if (PAIR_PRODUCTS_INTRINSIC != null)
+pub const L2_PATH: enum { pairs, split, long, wide } = if (PAIR_PRODUCTS_INTRINSIC != null)
     .pairs
+else if (L1_PATH == .sdot)
+    .split
 else if (intrinsics and neon and VECTOR_BYTES == 16)
     .long
 else
@@ -503,8 +505,25 @@ const L2_CHUNKS = L2_SIZE * 4 / VECTOR_BYTES;
 const L2Sums = [L2_CHUNKS]DotI32;
 const L2PairWeights = [L2_SIZE][2]i16;
 const L2Column = [L2_SIZE]i16;
+
+const SPLIT_BITS = 7;
+const SPLIT_ONE = 1 << SPLIT_BITS;
+const SPLIT_OUTPUTS = 16;
+const SPLIT_GROUPS = L2_INPUTS / 4;
+
+/// The weights of four inputs for 16 outputs, each `SPLIT_ONE * high + low`.
+pub const SplitWeights = extern struct {
+    low: [SPLIT_OUTPUTS][4]i8,
+    high: [SPLIT_OUTPUTS][4]i8,
+
+    pub inline fn weight(self: *const SplitWeights, output: usize, input: usize) i32 {
+        return SPLIT_ONE * @as(i32, self.high[output][input]) + self.low[output][input];
+    }
+};
+
 const PreparedL2 = switch (L2_PATH) {
     .pairs => [L1_SIZE]L2PairWeights,
+    .split => [L2_SIZE / SPLIT_OUTPUTS][SPLIT_GROUPS]SplitWeights,
     .long => [L2_INPUTS]L2Column,
     .wide => void,
 };
@@ -519,6 +538,18 @@ pub const Prepared = struct {
             .pairs => for (prepared, 0..) |*pairs, j| {
                 for (pairs, weights[j], weights[L1_SIZE + j]) |*pair, linear, squared| {
                     pair.* = .{ @intCast(linear), @intCast(squared) };
+                }
+            },
+            .split => for (prepared, 0..) |*groups, part| {
+                for (groups, 0..) |*group, g| {
+                    for (0..SPLIT_OUTPUTS) |o| {
+                        for (0..4) |input| {
+                            const weight = weights[4 * g + input][SPLIT_OUTPUTS * part + o];
+                            const high = round_shift(weight, SPLIT_BITS);
+                            group.high[o][input] = @intCast(high);
+                            group.low[o][input] = @intCast(weight - SPLIT_ONE * high);
+                        }
+                    }
                 }
             },
             .long => for (prepared, weights) |*column, *wide_column| {
@@ -555,6 +586,31 @@ pub fn finish(head: *const Weights, prepared: *const Prepared, bucket: usize, su
                 inline for (&sums_2, pair_weights) |*sum, chunk| sum.* += pair_products(inputs, chunk);
             }
             break :blk arch.reinterpret(L2, sums_2);
+        },
+        .split => blk: {
+            const hidden = std.simd.join(clipped, squared);
+            const Bytes = @Vector(L2_INPUTS, i8);
+            const low = arch.reinterpret([SPLIT_GROUPS]u32, @as(Bytes, @truncate(hidden & @as(@TypeOf(hidden), @splat(SPLIT_ONE - 1)))));
+            const high = arch.reinterpret([SPLIT_GROUPS]u32, @as(Bytes, @truncate(hidden >> @splat(SPLIT_BITS))));
+            var parts: [L2_SIZE / SPLIT_OUTPUTS]L1Vector = undefined;
+            inline for (&parts, &prepared.l2[bucket]) |*part, *groups| {
+                const zero: L1Sums = @splat(@splat(0));
+                var units = zero;
+                var middles = zero;
+                var squares = zero;
+                inline for (low, high, groups) |low_input, high_input, *weights| {
+                    const low_inputs: DotU32 = @splat(low_input);
+                    const high_inputs: DotU32 = @splat(high_input);
+                    add_block(&units, low_inputs, @ptrCast(&weights.low));
+                    add_block(&middles, high_inputs, @ptrCast(&weights.low));
+                    add_block(&middles, low_inputs, @ptrCast(&weights.high));
+                    add_block(&squares, high_inputs, @ptrCast(&weights.high));
+                }
+                part.* = arch.reinterpret(L1Vector, units) +
+                    (arch.reinterpret(L1Vector, middles) << @splat(SPLIT_BITS)) +
+                    (arch.reinterpret(L1Vector, squares) << @splat(2 * SPLIT_BITS));
+            }
+            break :blk arch.reinterpret(L2, parts) + @as(L2, head.l2_bias[bucket]);
         },
         .long => blk: {
             const Lanes = @Vector(4, i32);

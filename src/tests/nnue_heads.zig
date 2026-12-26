@@ -189,6 +189,7 @@ test "multi head: the prepared L2 weights are the file's" {
             for (0..head_multi.L2_SIZE) |o| {
                 const weight: i32 = switch (head_multi.L2_PATH) {
                     .pairs => prepared.l2[bucket][input % head_multi.L1_SIZE][o][input / head_multi.L1_SIZE],
+                    .split => prepared.l2[bucket][o / 16][input / 4].weight(o % 16, input % 4),
                     .long => prepared.l2[bucket][input][o],
                     .wide => unreachable,
                 };

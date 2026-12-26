@@ -431,7 +431,8 @@ paths are NEON. The paths are chosen at compile time from the target's features:
 | | `portable` | anything else, Debug | widening `@Vector` multiply |
 | L2 | `pairs` | x86 (SSE2, AVX2 or AVX-512BW) | `pmaddwd` |
 | | | wasm simd128 | `i32x4.dot_i16x8_s` |
-| | `long` | AArch64 | `smlal` |
+| | `split` | AArch64 with dotprod | `sdot` |
+| | `long` | AArch64 without dotprod | `smlal` |
 | | `wide` | anything else, Debug | `@Vector` i32 multiply |
 | dual activation, L3 | | all | `@Vector` i32 |
 
@@ -491,6 +492,13 @@ the result does not depend on the target:
   16 L1 outputs are non-zero on the bench positions, too many for skipping the zeros to pay for
   the unpredictable loop.
 
+- **L2, `split`.** `sdot` makes 16 byte products where `smlal` makes four of 16 bits, but an
+  activation has 14 bits and a weight 12. Both are split into a multiple of 128 and a rest that fit
+  an i8 (`c = 128 * c1 + c0` with `c0` in 0..127, `w = 128 * w1 + w0` with `w0` in -64..63), and
+  `c * w = c0 * w0 + 128 * (c1 * w0 + c0 * w1) + 16384 * c1 * w1`. That is four byte products for
+  one, summed in three registers per four outputs and combined at the end. The sums cannot overflow
+  before that: a sum of 64 byte products is below 2^20. `Prepared` stores the two parts of the
+  weights by groups of four inputs. On a Neoverse N1 `sdot` runs twice per cycle, `smlal` once.
 - **L2, `long`.** `smlal` multiplies i16 lanes into i32 sums, four at a time like the i32 `mla`,
   but a Neoverse N1 starts one `smlal` per cycle and one `mla` of four lanes every two cycles
   (measured: 1.01 and 0.50 per cycle). `Prepared` stores the weights as i16, column by column.
@@ -623,7 +631,9 @@ the measurement that decided it:
   512 bits (where LLVM merges `pmaddwd` and the addition into `vpdpwssd`), 19.4 to 19.8 at 256.
 - **16-bit L2 weights on AArch64** (`smlal`, half the weight loads) were left out at first: 28.3 ns
   against 29.2 on the M4, and no more nodes per second. On a two-core Neoverse N1 L2 and L3 take
-  127 ns instead of 230 and a whole evaluation 623 ns instead of 710, so they are used now.
+  127 ns instead of 230 and a whole evaluation 613 ns instead of 710. The `split` L2 takes 97 ns
+  there and a whole evaluation 587 ns; searches take 2.5% less time per node than with `smlal`. It
+  has not been timed on the M4. `smlal` serves the AArch64 processors without `sdot`.
 - **Unrolling the pairwise step four times**: 153.5 ns against 151 on the Neoverse N1.
 
 ### Accumulator kernels
@@ -693,9 +703,9 @@ On Apple Silicon the x86 paths up to AVX2 run under Rosetta: add `-Dtarget=x86_6
 
 | Build | Pairwise | L1 | L2 | Executed |
 |---|---|---|---|---|
-| Apple Silicon | `umull` | `sdot` | `long` | yes, natively |
+| Apple Silicon | `umull` | `sdot` | `split` | yes, natively |
 | AArch64 without dotprod (`-Dcpu=generic`, `-Dcpu=apple_m4-dotprod`) | `umull` | `extadd` | `long` | yes, natively |
-| AArch64 with SVE (`-Dcpu=neoverse_v1`) | `umull` | `sdot` | `long` | in CI only, by the native build of the job `tiers` when its AArch64 runner has SVE: the same NEON code as on Apple Silicon. No development machine has SVE |
+| AArch64 with SVE (`-Dcpu=neoverse_v1`) | `umull` | `sdot` | `split` | in CI only, by the native build of the job `tiers` when its AArch64 runner has SVE: the same NEON code as on Apple Silicon. No development machine has SVE |
 | x86 AVX2 (`haswell`) | `mulhrs`, 256 bits | `maddubs`, 256 bits | `pairs`, 256 bits | yes, under Rosetta and on a Zen 4 server CPU |
 | x86 SSSE3 (`nehalem`) | `mulhrs`, 128 bits | `maddubs`, 128 bits | `pairs`, 128 bits | yes, under Rosetta and on a Zen 4 server CPU |
 | x86 SSE2 (`x86_64`) | `portable` | `portable` | `pairs`, 128 bits | yes, under Rosetta and on a Zen 4 server CPU |
