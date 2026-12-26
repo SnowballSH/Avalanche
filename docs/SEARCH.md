@@ -95,7 +95,11 @@
 ## Continuation history
 
 - `ContinuationHistory` is indexed by the piece and target square of an earlier
-  move, then by the from and to squares of the quiet move it scores.
+  move, then by the piece and target square of the quiet move it scores. The
+  second pair was the from and to squares before: 4096 entries for an earlier
+  move, most of them never visited, in a table of 6 MiB whose loads were 60% of
+  the time spent scoring moves. With 768 entries the table is 1.1 MiB, and what
+  is learnt about a piece going to a square holds wherever it comes from.
 - The earlier moves are those one, two and four plies back
   (`CONTINUATION_PLIES_AGO`, counted from the previous move). Move ordering
   adds all three with the weights `ContHistWeight1`, `ContHistWeight2` and

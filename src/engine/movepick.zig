@@ -198,8 +198,8 @@ pub const MovePicker = PickerOver(SearchContext, NATIVE_BLOCK_LEN);
 
 const SearchContext = struct {
     const Self = @This();
-    const ContinuationEntry = i16;
-    const ContinuationTable = [64][64]ContinuationEntry;
+    const ContinuationTable = search.PieceToHistory;
+    const ContinuationEntry = std.meta.Child(std.meta.Child(ContinuationTable));
     const CONTINUATION_WEIGHT_NAMES = [search.CONTINUATION_PLIES_AGO.len][]const u8{ "ContHistWeight1", "ContHistWeight2", "ContHistWeight4" };
 
     searcher: *search.Searcher,
@@ -275,9 +275,10 @@ const SearchContext = struct {
         }
 
         var quiet_score = bonus + SORT_QUIET + self.history[move.from][move.to];
+        const piece = pos.mailbox[move.from].pure_index();
         for (self.continuations, self.continuation_weights) |continuation, weight| {
             const table = continuation orelse continue;
-            quiet_score += @divTrunc(@as(i32, table[move.from][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
+            quiet_score += @divTrunc(@as(i32, table[piece][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
         }
         return .{ .score = quiet_score };
     }

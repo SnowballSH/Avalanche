@@ -265,7 +265,8 @@ pub fn shutdown_helpers() void {
     helper_pool.deinit();
 }
 
-pub const ContinuationHistory = [12][64][64][64]i16;
+pub const PieceToHistory = [types.N_PIECE_KINDS][types.N_SQUARES]i16;
+pub const ContinuationHistory = [types.N_PIECE_KINDS][types.N_SQUARES]PieceToHistory;
 pub const CONTINUATION_PLIES_AGO = [_]usize{ 0, 1, 3 };
 
 pub const CrossThreadState = struct {
@@ -417,11 +418,11 @@ pub const Searcher = struct {
         return std.math.clamp(raw_eval + correction, -SCORE_PLY_ADJ + 1, SCORE_PLY_ADJ - 1);
     }
 
-    inline fn continuation_history(self: *const Searcher, ply: u32, move: types.Move, comptime plies_ago: u32) i32 {
+    inline fn continuation_history(self: *const Searcher, ply: u32, piece: types.Piece, move: types.Move, comptime plies_ago: u32) i32 {
         if (ply < plies_ago + 1) return 0;
         const prev = self.move_history[ply - plies_ago - 1];
         if (prev.to_u16() == 0) return 0;
-        return self.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][move.from][move.to];
+        return self.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
     }
 
     pub inline fn capture_history_entry(self: *Searcher, pos: *const position.Position, move: types.Move) *i16 {
@@ -1640,7 +1641,8 @@ pub const Searcher = struct {
 
                     var lmr_history = self.history[@backingInt(color)][move.from][move.to];
                     if (!is_capture and !is_null_or_singular) {
-                        lmr_history += self.continuation_history(self.ply - 1, move, 0) + self.continuation_history(self.ply - 1, move, 1);
+                        const moved_piece = self.moved_piece_history[self.ply - 1];
+                        lmr_history += self.continuation_history(self.ply - 1, moved_piece, move, 0) + self.continuation_history(self.ply - 1, moved_piece, move, 1);
                     }
                     reduction -= @divTrunc(lmr_history, parameters.LMRHistoryDivisor);
 
@@ -1741,7 +1743,7 @@ pub const Searcher = struct {
                             const prev = self.move_history[self.ply - plies_ago - 1];
                             if (prev.to_u16() == 0) continue;
 
-                            const slot = &self.continuation[self.moved_piece_history[self.ply - plies_ago - 1].pure_index()][prev.to][m.from][m.to];
+                            const slot = &self.continuation[self.moved_piece_history[self.ply - plies_ago - 1].pure_index()][prev.to][pos.mailbox[m.from].pure_index()][m.to];
                             const cont_hist = @as(i32, slot.*) * adj;
                             const bonus = if (is_best) adj else -adj;
                             slot.* += @intCast(bonus - @divTrunc(cont_hist, max_history));
