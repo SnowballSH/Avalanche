@@ -222,6 +222,11 @@ the position cannot be predicted. That took 0.9% off the time per node, less tha
 the 1.2% by which a binary differs from itself in the same test. Two entries per
 cluster gave the same nodes as four in the first test.
 
+Two threads that store one position at the same moment can put it into two
+entries of its cluster, because `set` chooses the entry before it takes the lock.
+`get` and `set` both take the first entry with the key, so the second copy is
+never read again and leaves as the cluster fills up.
+
 An entry is two 64-bit words. `set` takes a lock bit in the second word with
 an atomic OR (`ldseta`, `lock or` on x86), reads the old entry, and stores
 both words, the second with a new 15-bit sequence number. `get` reads the
@@ -251,8 +256,9 @@ adopted:
   removing it can give there. That has not been measured on x86.
 - It does not scale differently. The lock is per entry and the line has to
   come to the storing core in exclusive state for a plain store just the
-  same; two threads meet on one entry only when they store the same position
-  at the same time, and then the lock makes the second one skip its store.
+  same; two threads meet on one entry only when they store the same position,
+  or two positions that would replace the same entry, at the same time, and then
+  the lock makes the second one skip its store.
 
 The cost of the table at many threads is the cache and TLB miss of the probe,
 not its concurrency scheme.

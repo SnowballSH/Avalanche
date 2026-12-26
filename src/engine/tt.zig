@@ -256,9 +256,12 @@ pub const TranspositionTable = struct {
         if (self.size == 0) return null;
         const key: u32 = @truncate(hash);
         const slots = self.cluster(hash);
-        // Which entry matches is unpredictable, so it is selected, not branched on.
+        // Which entry matches is unpredictable, so it is selected, not branched on. The first match wins, as in `slot_for`.
         var match: usize = CLUSTER_SIZE;
-        inline for (slots, 0..) |*slot, i| match = if (key_of(slot) == key) i else match;
+        inline for (0..CLUSTER_SIZE) |matches_after| {
+            const i = CLUSTER_SIZE - 1 - matches_after;
+            match = if (key_of(&slots[i]) == key) i else match;
+        }
         if (match == CLUSTER_SIZE) return null;
         const entry = load_snapshot(&slots[match]) orelse return null;
         return if (entry.flag != Bound.None and entry.key == key) entry else null;
@@ -339,6 +342,31 @@ test "tt: clear empties the table" {
     table.clear();
     for (TEST_HASHES) |hash| try testing.expect(table.get(hash) == null);
     try testing.expect(std.mem.allEqual(i128, table.data, 0));
+}
+
+test "tt: a position whose key is 0 is told apart from the empty entries of its cluster" {
+    var table = TranspositionTable.new();
+    defer table.deinit();
+    table.reset(1);
+    const hash: u64 = 0x7000_0000_0000_0000;
+    try testing.expect(table.get(hash) == null);
+    table.set(hash, test_item(hash, table.age));
+    try testing.expect(table.get(hash) != null);
+}
+
+test "tt: where a race left a position in two entries, a probe returns the one that stores update" {
+    var table = TranspositionTable.new();
+    defer table.deinit();
+    table.reset(1);
+    const hash = TEST_HASHES[0];
+    const slots = table.cluster(hash);
+    slots[1] = @bitCast(test_item(hash, table.age));
+    slots[3] = @bitCast(test_item(hash, table.age));
+
+    var update = test_item(hash, table.age);
+    update.score = 18;
+    table.set(hash, update);
+    try testing.expectEqual(update.score, table.get(hash).?.score);
 }
 
 test "tt: the search threads' table is backed and cleared in one part per thread" {
