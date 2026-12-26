@@ -52,6 +52,7 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "ProbCutMargin", .value = 237, .min_value = 100, .max_value = 400, .c_end = 15, .worth_tuning = true },
 
     .{ .name = "IIRDepth", .value = 3, .min_value = 2, .max_value = 5, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "IIRTTDepthMargin", .value = 4, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
 
     .{ .name = "LMPDepth", .value = 5, .min_value = 3, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "LMPBase", .value = 4, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
@@ -154,6 +155,7 @@ pub var ProbCutTTDepthMargin: usize = int_default("ProbCutTTDepthMargin");
 pub var ProbCutMargin: i32 = int_default("ProbCutMargin");
 
 pub var IIRDepth: i32 = int_default("IIRDepth");
+pub var IIRTTDepthMargin: usize = int_default("IIRTTDepthMargin");
 
 pub var LMPDepth: i32 = int_default("LMPDepth");
 pub var LMPBase: usize = int_default("LMPBase");

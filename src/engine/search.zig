@@ -1314,7 +1314,8 @@ pub const Searcher = struct {
         const last_move = if (self.ply > 0) self.move_history[self.ply - 1] else types.Move.empty();
         const last_last_last_move = if (self.ply > 2) self.move_history[self.ply - 3] else types.Move.empty();
 
-        if (depth >= parameters.IIRDepth and !in_check and !tthit and self.exclude_move[self.ply].to_u16() == 0 and (on_pv or cutnode)) {
+        const entry_is_shallow = !tthit or @as(usize, entry.?.depth) + parameters.IIRTTDepthMargin < depth;
+        if (depth >= parameters.IIRDepth and !in_check and entry_is_shallow and self.exclude_move[self.ply].to_u16() == 0 and (on_pv or cutnode)) {
             depth -= 1;
         }
 

@@ -82,6 +82,17 @@
   raw-based bonus would drive any consistent error to the limit, while the
   residual stops once the corrected eval agrees with the search.
 
+## Internal iterative reduction
+
+- A PV node or an expected cut node of depth `IIRDepth` or more is searched one
+  ply shallower when the transposition table knows little about it: it has no
+  entry, or one whose depth is more than `IIRTTDepthMargin` (4) below the node's.
+  Before, any entry prevented the reduction, also one that quiescence search had
+  stored at depth 0.
+- Not measured in games. On 182 positions from fast games at 40,000 nodes a move
+  it chose another move in 12; a search ten times larger preferred the new move
+  in 5 and the old one in 6.
+
 ## Late move reductions
 
 - The history term that shortens or lengthens a reduction is, for quiet moves,
