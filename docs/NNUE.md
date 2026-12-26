@@ -25,6 +25,7 @@ architecture is still recognised and named as such; a file larger than both is n
 
 Code: `src/engine/nnue.zig` (accumulators), `src/engine/nnue/eval_cache.zig`,
 `src/engine/nnue/arch.zig` (what the accumulators and both heads share),
+`src/engine/nnue/compact_rows.zig` (the feature weights as the updates read them),
 `src/engine/nnue/head_single.zig`, `src/engine/nnue/head_multi.zig`, `src/engine/weights.zig`
 (file layouts, loading), `src/engine/nnue/parity.zig` (the float forward pass, random networks and
 the `nnue-` commands, see "Parity"), `training/src/main.rs` and `training/src/multilayer.rs`
@@ -155,6 +156,24 @@ entry, before the move is played (a Zen 5 server CPU: `bench` +0.5%, the 3 s sea
 within the noise of that measurement), and 16-byte entries with the whole key (the fourth row of
 the table against the fifth: the smaller table stays in the caches better). The measurements were
 taken with 24 output bits and 40 hash bits in an entry.
+
+**Compact feature rows.** An update waits for memory, not for arithmetic: the hottest instructions
+of an update and of a rebuild are the loads of the weight rows, which come from all over a 25 MiB
+table. Of the 12,582,912 feature weights of Dianguang-5 only 46,484 (0.37%) do not fit an `i8`, and
+no row has more than 32 of them. `src/engine/nnue/compact_rows.zig` therefore keeps a second form of
+the table, built whenever a network is installed: each row is 1024 `i8`, the weight clamped to that
+range, followed by a list of corrections (column and what the clamping took off). An update adds the
+widened bytes and then applies the corrections of its rows, so the accumulators are the same to the
+bit. A row is 17 cache lines in the usual case (up to 15 corrections share the line of their count)
+where it was 32. The form costs 14.3 MiB, shared by all threads.
+
+A row holds at most `MAX_CORRECTIONS` (47) corrections. If a network has a row that needs more,
+`weights.compact` stays null and the updates read the `i16` rows of the file as before; the wasm
+build always does, to save the memory.
+
+On a two-core Neoverse N1, `bench` (same nodes) gained 13.9% nodes per second: two rounds of both
+binaries at once, one per core, with the cores exchanged between the rounds (+11.8% and +16.0%). The
+x86-64 paths have been compiled, not timed.
 
 **Refresh loop.** The rebuild sums the removed rows with additions and subtracts that sum once,
 instead of subtracting row by row. With Zig 0.17.0 (LLVM 22) and an Apple CPU model, a loop of

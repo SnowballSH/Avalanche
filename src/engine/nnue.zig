@@ -59,14 +59,14 @@ inline fn king_input_bucket(king_pov: usize) usize {
 }
 
 const KingBucketState = struct {
-    weight_offset: usize = 0,
+    first_row: usize = 0,
     bucket: u8 = 0,
     flip: u8 = 0,
 
     inline fn from_king(king_pov: usize) KingBucketState {
         const bucket = king_input_bucket(king_pov);
         return .{
-            .weight_offset = bucket * arch.FEATURES_PER_BUCKET * weights.HIDDEN_SIZE,
+            .first_row = bucket * arch.FEATURES_PER_BUCKET,
             .bucket = @intCast(bucket),
             .flip = if (king_mirror(king_pov)) 7 else 0,
         };
@@ -81,7 +81,7 @@ const KingBucketState = struct {
     }
 };
 
-fn feature_index_pov(
+fn feature_row(
     piece: types.Piece,
     sq: types.Square,
     comptime perspective: types.Color,
@@ -92,22 +92,80 @@ fn feature_index_pov(
     const color_offset = ((code >> 3) ^ @backingInt(perspective)) * arch.FEATURES_PER_COLOR;
     const oriented_sq = sq.index() ^ (if (perspective == types.Color.White) 0 else 56);
     const feature = (color_offset + piece_offset + oriented_sq) ^ state.flip;
-    return state.weight_offset + feature * weights.HIDDEN_SIZE;
+    return state.first_row + feature;
 }
 
 const UPDATE_LANES: usize = 32;
 
 const Perspective = [weights.HIDDEN_SIZE]i16;
 
+const Lanes = @Vector(UPDATE_LANES, i16);
+
+const WideRows = struct {
+    layer_1: *const @FieldType(weights.NNUEWeights, "layer_1"),
+
+    inline fn lanes(self: WideRows, row: usize, i: usize) Lanes {
+        return self.layer_1[row * weights.HIDDEN_SIZE + i ..][0..UPDATE_LANES].*;
+    }
+
+    inline fn correct(_: WideRows, comptime _: bool, _: usize, _: *Perspective) void {}
+};
+
+const CompactRows = struct {
+    rows: @typeInfo(@TypeOf(weights.compact)).optional.child,
+
+    inline fn lanes(self: CompactRows, row: usize, i: usize) Lanes {
+        return @as(@Vector(UPDATE_LANES, i8), self.rows[row].low[i..][0..UPDATE_LANES].*);
+    }
+
+    inline fn correct(self: CompactRows, comptime added: bool, row: usize, accumulator: *Perspective) void {
+        self.rows[row].correct(added, accumulator);
+    }
+};
+
 fn apply_rows(comptime added: usize, comptime removed: usize, dst: *align(64) Perspective, src: *align(64) const Perspective, add_rows: [added]usize, sub_rows: [removed]usize) void {
-    const V = @Vector(UPDATE_LANES, i16);
-    const m1 = &weights.MODEL.layer_1;
+    if (weights.compact) |rows| {
+        apply_rows_of(CompactRows{ .rows = rows }, added, removed, dst, src, add_rows, sub_rows);
+    } else {
+        apply_rows_of(WideRows{ .layer_1 = &weights.MODEL.layer_1 }, added, removed, dst, src, add_rows, sub_rows);
+    }
+}
+
+inline fn apply_rows_of(source: anytype, comptime added: usize, comptime removed: usize, dst: *align(64) Perspective, src: *align(64) const Perspective, add_rows: [added]usize, sub_rows: [removed]usize) void {
     var i: usize = 0;
     while (i < weights.HIDDEN_SIZE) : (i += UPDATE_LANES) {
-        var lanes: V = src[i..][0..UPDATE_LANES].*;
-        inline for (add_rows) |row| lanes +%= @as(V, m1[row + i ..][0..UPDATE_LANES].*);
-        inline for (sub_rows) |row| lanes -%= @as(V, m1[row + i ..][0..UPDATE_LANES].*);
+        var lanes: Lanes = src[i..][0..UPDATE_LANES].*;
+        inline for (add_rows) |row| lanes +%= source.lanes(row, i);
+        inline for (sub_rows) |row| lanes -%= source.lanes(row, i);
         dst[i..][0..UPDATE_LANES].* = lanes;
+    }
+    inline for (add_rows) |row| source.correct(true, row, dst);
+    inline for (sub_rows) |row| source.correct(false, row, dst);
+}
+
+fn refresh_rows(cached: *align(64) Perspective, dst: *align(64) Perspective, add_rows: []const usize, sub_rows: []const usize) void {
+    if (weights.compact) |rows| {
+        refresh_rows_of(CompactRows{ .rows = rows }, cached, dst, add_rows, sub_rows);
+    } else {
+        refresh_rows_of(WideRows{ .layer_1 = &weights.MODEL.layer_1 }, cached, dst, add_rows, sub_rows);
+    }
+}
+
+inline fn refresh_rows_of(source: anytype, cached: *align(64) Perspective, dst: *align(64) Perspective, add_rows: []const usize, sub_rows: []const usize) void {
+    var i: usize = 0;
+    while (i < weights.HIDDEN_SIZE) : (i += UPDATE_LANES) {
+        var lanes: Lanes = cached[i..][0..UPDATE_LANES].*;
+        // Summed and subtracted once: LLVM miscompiles a row-by-row subtraction here (docs/NNUE.md, "Refresh loop").
+        var removed: Lanes = @splat(0);
+        for (add_rows) |row| lanes +%= source.lanes(row, i);
+        for (sub_rows) |row| removed +%= source.lanes(row, i);
+        lanes -%= removed;
+        cached[i..][0..UPDATE_LANES].* = lanes;
+        dst[i..][0..UPDATE_LANES].* = lanes;
+    }
+    inline for (.{ cached, dst }) |accumulator| {
+        for (add_rows) |row| source.correct(true, row, accumulator);
+        for (sub_rows) |row| source.correct(false, row, accumulator);
     }
 }
 
@@ -339,8 +397,8 @@ pub const NNUE = struct {
             if (changes.add_count == shape.added and changes.sub_count == shape.removed) {
                 var add_rows: [shape.added]usize = undefined;
                 var sub_rows: [shape.removed]usize = undefined;
-                inline for (&add_rows, changes.adds[0..shape.added]) |*row, feature| row.* = feature_index_pov(feature.piece, feature.square, perspective, king);
-                inline for (&sub_rows, changes.subs[0..shape.removed]) |*row, feature| row.* = feature_index_pov(feature.piece, feature.square, perspective, king);
+                inline for (&add_rows, changes.adds[0..shape.added]) |*row, feature| row.* = feature_row(feature.piece, feature.square, perspective, king);
+                inline for (&sub_rows, changes.subs[0..shape.removed]) |*row, feature| row.* = feature_row(feature.piece, feature.square, perspective, king);
                 apply_rows(shape.added, shape.removed, dst, src, add_rows, sub_rows);
                 changes.computed[@backingInt(perspective)] = true;
                 return;
@@ -355,7 +413,7 @@ pub const NNUE = struct {
         dst.* = weights.MODEL.layer_1_bias;
         for (pos.mailbox, 0..) |pc, i| {
             if (pc == types.Piece.NO_PIECE) continue;
-            const row = feature_index_pov(pc, @as(types.Square, @fromBackingInt(@intCast(i))), perspective, .{});
+            const row = feature_row(pc, @as(types.Square, @fromBackingInt(@intCast(i))), perspective, .{});
             apply_rows(1, 0, dst, dst, .{row}, .{});
         }
     }
@@ -402,7 +460,7 @@ pub const NNUE = struct {
                 while (added != 0) {
                     const sq_i: usize = @intCast(types.lsb(added));
                     added &= added - 1;
-                    adds[add_n] = feature_index_pov(piece, @as(types.Square, @fromBackingInt(@intCast(sq_i))), perspective, state);
+                    adds[add_n] = feature_row(piece, @as(types.Square, @fromBackingInt(@intCast(sq_i))), perspective, state);
                     add_n += 1;
                 }
 
@@ -410,7 +468,7 @@ pub const NNUE = struct {
                 while (removed != 0) {
                     const sq_i: usize = @intCast(types.lsb(removed));
                     removed &= removed - 1;
-                    subs[sub_n] = feature_index_pov(piece, @as(types.Square, @fromBackingInt(@intCast(sq_i))), perspective, state);
+                    subs[sub_n] = feature_row(piece, @as(types.Square, @fromBackingInt(@intCast(sq_i))), perspective, state);
                     sub_n += 1;
                 }
 
@@ -418,20 +476,7 @@ pub const NNUE = struct {
             }
         }
 
-        const V = @Vector(UPDATE_LANES, i16);
-        const m1 = &weights.MODEL.layer_1;
-        const dst = self.current().perspective(perspective);
-        var i: usize = 0;
-        while (i < weights.HIDDEN_SIZE) : (i += UPDATE_LANES) {
-            var lanes: V = entry.acc[i..][0..UPDATE_LANES].*;
-            // Summed and subtracted once: LLVM miscompiles a row-by-row subtraction here (docs/NNUE.md, "Refresh loop").
-            var removed: V = @splat(0);
-            for (adds[0..add_n]) |row| lanes +%= @as(V, m1[row + i ..][0..UPDATE_LANES].*);
-            for (subs[0..sub_n]) |row| removed +%= @as(V, m1[row + i ..][0..UPDATE_LANES].*);
-            lanes -%= removed;
-            entry.acc[i..][0..UPDATE_LANES].* = lanes;
-            dst[i..][0..UPDATE_LANES].* = lanes;
-        }
+        refresh_rows(&entry.acc, self.current().perspective(perspective), adds[0..add_n], subs[0..sub_n]);
     }
 
     pub inline fn evaluate(self: *NNUE, turn: types.Color, pos: *const position.Position) i32 {

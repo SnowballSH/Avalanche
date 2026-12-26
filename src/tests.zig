@@ -49,6 +49,7 @@ test {
     _ = @import("tests/nnue_heads.zig");
     _ = @import("tests/nnue_lazy.zig");
     _ = @import("engine/nnue/eval_cache.zig");
+    _ = @import("engine/nnue/compact_rows.zig");
     _ = @import("tests/movepick.zig");
 }
 
