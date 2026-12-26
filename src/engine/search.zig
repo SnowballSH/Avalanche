@@ -1683,7 +1683,6 @@ pub const Searcher = struct {
 
             if (score > best_score) {
                 best_score = score;
-                best_move = move;
 
                 if (is_root) {
                     self.best_move = move;
@@ -1696,6 +1695,7 @@ pub const Searcher = struct {
                 }
 
                 if (score > alpha) {
+                    best_move = move;
                     alpha = score;
 
                     if (alpha >= beta) {
@@ -1793,7 +1793,7 @@ pub const Searcher = struct {
             self.ttable.set(pos.hash, tt.Item{
                 .score = stored_eval,
                 .static_eval = pack_static_eval(raw_eval),
-                .bestmove = best_move,
+                .bestmove = if (best_move.to_u16() != 0) best_move else hashmove,
                 .flag = tt_flag,
                 .depth = @as(u8, @intCast(@min(depth, 255))),
                 .was_pv = if (on_pv) @as(u1, 1) else @as(u1, 0),

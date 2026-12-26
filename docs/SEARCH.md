@@ -82,6 +82,18 @@
   raw-based bonus would drive any consistent error to the limit, while the
   residual stops once the corrected eval agrees with the search.
 
+## Best move of a node
+
+- Only a move that raises alpha is a node's best move. When every move fails low
+  their scores are upper bounds, most of them from reduced searches, and the
+  highest says nothing about which move is best. Such a node is stored with the
+  hash move it was entered with, or with none. Before, the move with the highest
+  bound was stored over it.
+- Measured on 181 positions from fast games against the version before, two-core
+  Neoverse N1: 6.6% fewer nodes to depth 12 (95% interval 1.2% to 11.8%) and 8.3%
+  less time (2.7% to 13.6%); to depth 13, 2.7% fewer nodes (-8.8% to +3.8%). Not
+  measured in games.
+
 ## Internal iterative reduction
 
 - A PV node or an expected cut node of depth `IIRDepth` or more is searched one

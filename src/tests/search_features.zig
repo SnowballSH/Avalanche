@@ -5,6 +5,7 @@ const bench = @import("../engine/bench.zig");
 const hce = @import("../engine/hce.zig");
 const search = @import("../engine/search.zig");
 const strength = @import("../engine/strength.zig");
+const tt = @import("../engine/tt.zig");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
@@ -201,4 +202,28 @@ test "search: after a hundred plies without progress a side in check is mated if
     const drawn = try scores_of_drawn_position("7k/8/6K1/8/8/8/8/6R1 b - - 100 1");
     try expectEqual(-search.contempt, drawn.quiescence);
     try expectEqual(-search.contempt, drawn.negamax);
+}
+
+test "search: a node whose moves all fail low names no best move of its own and keeps the hash move" {
+    var fixture = try support.SearchFixture.init("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3");
+    defer fixture.deinit();
+    const pos = fixture.pos;
+    const depth = 6;
+    const unreachable_alpha = 1500;
+    const table = &tt.GlobalTT;
+
+    _ = fixture.searcher.negamax(pos, .White, .scaled, depth, unreachable_alpha, unreachable_alpha + 1, false, .NonPV, false);
+    const without_hash_move = table.get(pos.hash) orelse return error.TestUnexpectedResult;
+    try expectEqual(tt.Bound.Upper, without_hash_move.flag);
+    try expectEqual(types.Move.empty().to_u16(), without_hash_move.bestmove.to_u16());
+
+    var seeded = without_hash_move;
+    seeded.bestmove = try fixture.move("a2a3");
+    seeded.depth = 1;
+    table.clear();
+    table.set(pos.hash, seeded);
+    _ = fixture.searcher.negamax(pos, .White, .scaled, depth, unreachable_alpha, unreachable_alpha + 1, false, .NonPV, false);
+    const with_hash_move = table.get(pos.hash) orelse return error.TestUnexpectedResult;
+    try expectEqual(@as(u8, depth), with_hash_move.depth);
+    try expectEqual(seeded.bestmove.to_u16(), with_hash_move.bestmove.to_u16());
 }
