@@ -199,24 +199,28 @@ entry worth least: an empty one, else the one with the smallest depth less
 hash a new position always replaced the old one, so a quiescence result of depth
 0 could take the place of any entry of the main search.
 
-Measured on a two-core Neoverse N1 over the 50 `bench` positions, nodes to a
-fixed depth against one entry per hash, geometric mean of the paired ratios. The
-search was built for this without its depth changes that depend on finding an
-entry (internal iterative reduction, singular extensions, the reduction term for
-a deep entry), because with them a table that keeps more also searches deeper at
-the same nominal depth:
+What the clusters are worth depends on how full the table is, and nodes to a
+nominal depth do not show it alone: a table that finds more entries reduces
+fewer nodes (internal iterative reduction) and extends more (singular
+extensions), so it searches deeper at the same depth. The rows marked "flat" are
+builds of both versions without the depth changes that depend on an entry. All
+against one entry per hash on a two-core Neoverse N1, geometric mean of the paired
+ratios with its 95% interval:
 
-| Hash | Depth | Nodes | 95% interval |
+| Test | Search | Nodes | Time |
 |---|---|---|---|
-| 1 MiB | 17 | -14.0% | -24.1% to -2.6% |
-| 1 MiB | 16 | -10.2% | -21.5% to +2.7% |
-| 4 MiB | 15 | -1.3% | -11.1% to +9.6% |
+| 60 games, 10 consecutive moves each, table kept, 1 MiB, depth 12 | flat | -4.6% (-8.7 to -0.3) | -4.8% (-9.4 to 0.0) |
+| 50 positions, table cleared before each, 1 MiB, depth 17 | flat | -14.0% (-24.1 to -2.6) | not paired |
+| 50 positions, table cleared before each, 4 MiB, depth 15 | flat | -1.3% (-11.1 to +9.6) | not paired |
+| 72 games, 10 consecutive moves each, table kept, 1 MiB, depth 12 | as played | +4.4% (0.0 to +8.8) | +5.2% (+0.4 to +10.1) |
+| 181 positions, table cleared before each, 16 MiB, depth 12 | as played | +1.5% (-2.0 to +5.1) | +3.3% (-0.6 to +7.3) |
 
-So the clusters pay once the table is full and not before. `bench` runs at 2.3%
-fewer nodes per second. With the depth changes in place the search needs more
-nodes to depth 16 with 4 MiB (+14.1%, +1.0% to +28.8%), and 5.0% more time to
-depth 12 with 16 MiB (+1.1% to +9.1%, 181 positions, the table cleared before
-each).
+So the clusters pay under pressure and cost about 2 to 4% of the time per node
+where the table has room. Not measured in games between the two. The entry is
+selected without a branch, in `get` and in `set`: which entry of a cluster holds
+the position cannot be predicted. That took 0.9% off the time per node, less than
+the 1.2% by which a binary differs from itself in the same test. Two entries per
+cluster gave the same nodes as four in the first test.
 
 An entry is two 64-bit words. `set` takes a lock bit in the second word with
 an atomic OR (`ldseta`, `lock or` on x86), reads the old entry, and stores

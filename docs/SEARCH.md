@@ -128,9 +128,12 @@
   entry, or one whose depth is more than `IIRTTDepthMargin` (4) below the node's.
   Before, any entry prevented the reduction, also one that quiescence search had
   stored at depth 0.
-- Not measured in games. On 182 positions from fast games at 40,000 nodes a move
-  it chose another move in 12; a search ten times larger preferred the new move
-  in 5 and the old one in 6.
+- Not measured in games. With one table entry per hash it takes 13.1% less time to
+  depth 12 (95% interval 7.7% to 18.2%, 181 positions) and 8.7% less over ten
+  consecutive moves of 72 games (4.9% to 12.4%). Part of that is the reduction
+  itself: the same nominal depth is searched less deeply. At equal nodes (20,000,
+  40,000 and 80,000 a move, 182 positions) 41 moves changed; a search of 400,000
+  nodes preferred the new move in 15 and the old one in 15.
 
 ## Late move reductions
 

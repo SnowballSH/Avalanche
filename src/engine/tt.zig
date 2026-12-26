@@ -165,31 +165,33 @@ pub const TranspositionTable = struct {
         return @truncate(@as(u64, @bitCast(platform.atomic_load(i64, @as(*i64, @ptrFromInt(@intFromPtr(p))), .monotonic))));
     }
 
+    const HOLDS_THE_POSITION: i32 = std.math.minInt(i32);
+    const EMPTY: i32 = HOLDS_THE_POSITION + 1;
+
     /// What losing an entry costs: its depth, less for every search since it was stored.
-    inline fn worth(self: *const TranspositionTable, entry: Item) i32 {
-        if (entry.flag == Bound.None) return std.math.minInt(i32);
-        return @as(i32, entry.depth) - DEPTH_PER_AGE * @as(i32, self.age -% entry.age);
+    inline fn worth(self: *const TranspositionTable, entry: Item, key: u32) i32 {
+        const aged_depth = @as(i32, entry.depth) - DEPTH_PER_AGE * @as(i32, self.age -% entry.age);
+        const kept = if (entry.key == key) HOLDS_THE_POSITION else aged_depth;
+        return if (entry.flag == Bound.None) EMPTY else kept;
     }
 
     /// The entry that holds this position, or else the one worth least.
     inline fn slot_for(self: *TranspositionTable, hash: u64) *i128 {
         const slots = self.cluster(hash);
-        var least: *i128 = &slots[0];
+        var least: usize = 0;
         var least_worth: i32 = std.math.maxInt(i32);
-        for (slots) |*slot| {
+        inline for (slots, 0..) |*slot, i| {
             const words = [2]i64{
                 platform.atomic_load(i64, @as(*i64, @ptrFromInt(@intFromPtr(slot))), .monotonic),
                 platform.atomic_load(i64, @as(*i64, @ptrFromInt(@intFromPtr(slot) + 8)), .monotonic),
             };
             const entry: Item = @bitCast(@as(i128, @bitCast(words)));
-            if (entry.flag != Bound.None and entry.key == @as(u32, @truncate(hash))) return slot;
-            const entry_worth = self.worth(entry);
-            if (entry_worth < least_worth) {
-                least_worth = entry_worth;
-                least = slot;
-            }
+            const entry_worth = self.worth(entry, @truncate(hash));
+            const is_less = entry_worth < least_worth;
+            least = if (is_less) i else least;
+            least_worth = if (is_less) entry_worth else least_worth;
         }
-        return least;
+        return &slots[least];
     }
 
     inline fn load_snapshot(p: *i128) ?Item {
@@ -253,12 +255,13 @@ pub const TranspositionTable = struct {
     pub inline fn get(self: *TranspositionTable, hash: u64) ?Item {
         if (self.size == 0) return null;
         const key: u32 = @truncate(hash);
-        for (self.cluster(hash)) |*slot| {
-            if (key_of(slot) != key) continue;
-            const entry = load_snapshot(slot) orelse continue;
-            if (entry.flag != Bound.None and entry.key == key) return entry;
-        }
-        return null;
+        const slots = self.cluster(hash);
+        // Which entry matches is unpredictable, so it is selected, not branched on.
+        var match: usize = CLUSTER_SIZE;
+        inline for (slots, 0..) |*slot, i| match = if (key_of(slot) == key) i else match;
+        if (match == CLUSTER_SIZE) return null;
+        const entry = load_snapshot(&slots[match]) orelse return null;
+        return if (entry.flag != Bound.None and entry.key == key) entry else null;
     }
 };
 
