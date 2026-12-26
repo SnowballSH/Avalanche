@@ -86,6 +86,11 @@ fn count_moves_taken_from_cut_off_iteration(f: *support.SearchFixture, depth: u8
             try expectEqual(before.best_move, played);
         } else if (played == after.best_move) {
             taken += 1;
+            f.renew_searcher();
+            f.searcher.max_nodes = budget;
+            f.searcher.exact_scores_only = true;
+            _ = f.run(null);
+            try expectEqual(before.best_move, f.searcher.best_move.to_u16());
         }
     }
     return taken;
@@ -104,6 +109,51 @@ test "search: a better move found by an iteration that is cut off is played" {
         }
     }
     return error.NoMoveTakenFromACutOffIteration;
+}
+
+fn name_as_hash_move(f: *support.SearchFixture, move: types.Move) void {
+    var entry = f.searcher.ttable.get(f.pos.hash).?;
+    entry.bestmove = move;
+    entry.flag = .Exact;
+    f.searcher.ttable.set(f.pos.hash, entry);
+}
+
+fn search_root_until(f: *support.SearchFixture, depth: usize, node_limit: ?u64) void {
+    const s = f.searcher;
+    s.root_improved = false;
+    s.previous_best_searched = false;
+    s.time_stop = false;
+    s.max_nodes = node_limit;
+    switch (f.pos.turn) {
+        inline else => |color| _ = s.negamax(f.pos, color, .scaled, depth, -hce.MateScore, hce.MateScore, false, .Root, false),
+    }
+}
+
+test "search: a cut-off iteration that has not reached the old best move does not replace it" {
+    var f = try support.SearchFixture.init(types.KIWIPETE_FEN);
+    defer f.deinit();
+    const s = f.searcher;
+    _ = f.run(6);
+    const old_best = s.lines[0].pv[0];
+    const older_move = for (f.pos.legal_moves().items()) |move| {
+        if (move.to_u16() != old_best.to_u16()) break move;
+    } else unreachable;
+
+    var cut_before_the_old_best = false;
+    var budget: u64 = search.LIMIT_CHECK_INTERVAL;
+    while (!cut_before_the_old_best) : (budget += search.LIMIT_CHECK_INTERVAL) {
+        name_as_hash_move(&f, older_move);
+        search_root_until(&f, 7, s.total_nodes() + budget);
+        try expect(s.time_stop);
+        cut_before_the_old_best = s.root_improved and !s.previous_best_searched;
+    }
+    try expectEqual(older_move.to_u16(), s.root_improvement.pv[0].to_u16());
+    try expect(!s.improves_on_the_previous_best());
+
+    search_root_until(&f, 7, null);
+    try expect(s.improves_on_the_previous_best());
+    s.exact_scores_only = true;
+    try expect(!s.improves_on_the_previous_best());
 }
 
 test "go mate: stops once a short enough mate is proven" {

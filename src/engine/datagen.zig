@@ -327,6 +327,7 @@ pub const Worker = struct {
         var s = self.active_searcher(pos.turn);
         s.time_stop = false;
         s.force_thinking = false;
+        s.exact_scores_only = true;
         @atomicStore(bool, &s.shared.stop, false, .monotonic);
 
         const score: i32 = switch (pos.turn) {

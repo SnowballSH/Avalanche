@@ -101,7 +101,9 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
   line, as in Stockfish, because only then does the bounded score refer
   unambiguously to the line a GUI displays; a search with limited strength
   keeps several candidate lines and reports none. Shorter searches print
-  only one line per completed iteration (and MultiPV line).
+  only one line per completed iteration (and MultiPV line), and a `lowerbound`
+  line for an iteration that a limit cut off after it had found a better move
+  (docs/SEARCH.md, "An iteration that is cut off").
 - **Network name**: every `go` (and `eval`) starts with
   `info string NNUE evaluation using <name> (<architecture>, <size> MiB)`,
   where `<name>` is the stem of the `-Dnet` file the binary embeds (e.g.

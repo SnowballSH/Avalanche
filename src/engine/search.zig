@@ -382,6 +382,8 @@ pub const Searcher = struct {
     line_count: usize = 0,
     root_improvement: RootLine = .{},
     root_improved: bool = false,
+    previous_best_searched: bool = false,
+    exact_scores_only: bool = false,
     ponder_move: types.Move = types.Move.empty(),
     info_out: ?*std.Io.Writer = null,
     reported_depth: usize = 0,
@@ -688,7 +690,7 @@ pub const Searcher = struct {
                 // Lines not re-searched at this depth carry incomparable scores.
                 if (pv_index > 0) {
                     self.line_count = pv_index;
-                } else if (self.root_improved and self.line_count > 0 and pv_target == 1) {
+                } else if (pv_target == 1 and self.improves_on_the_previous_best()) {
                     self.lines[0] = self.root_improvement;
                     self.line_count = 1;
                 } else break :outer;
@@ -805,11 +807,20 @@ pub const Searcher = struct {
         return score;
     }
 
+    pub fn improves_on_the_previous_best(self: *const Searcher) bool {
+        return self.root_improved and self.previous_best_searched and !self.exact_scores_only;
+    }
+
+    fn withdraw_root_improvement(self: *Searcher) void {
+        self.root_improved = false;
+        self.previous_best_searched = false;
+    }
+
     fn search_root_line(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, tdepth: usize, previous_score: i32) ?i32 {
         self.ply = 0;
         self.seldepth = 0;
         self.reported_depth = tdepth;
-        self.root_improved = false;
+        self.withdraw_root_improvement();
 
         var alpha = -hce.MateScore;
         var beta = hce.MateScore;
@@ -845,6 +856,7 @@ pub const Searcher = struct {
                 self.stop_helpers();
             }
 
+            if (!self.time_stop and score <= alpha) self.withdraw_root_improvement();
             if (self.time_stop or self.stop_requested() or self.hard_limit_reached()) {
                 return null;
             }
@@ -854,7 +866,6 @@ pub const Searcher = struct {
             }
 
             if (score <= alpha) {
-                self.root_improved = false;
                 beta = @divTrunc(alpha + beta, 2);
                 alpha = @max(alpha - delta, -hce.MateScore);
             } else if (score >= beta) {
@@ -1698,6 +1709,10 @@ pub const Searcher = struct {
 
             if (self.time_stop) {
                 return 0;
+            }
+
+            if (is_root and self.line_count > 0 and move.to_u16() == self.lines[0].pv[0].to_u16()) {
+                self.previous_best_searched = true;
             }
 
             if (score > best_score) {

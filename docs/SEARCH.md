@@ -97,17 +97,20 @@
 ## An iteration that is cut off
 
 - When a limit ends an iteration, the move that last raised alpha at the root in
-  it replaces the best move of the iteration before: it was searched deeper than
-  the old choice and came out ahead of it, the hash move being searched first.
-  Before, everything an unfinished iteration had found was thrown away, and so was
-  an iteration that had just finished when the limit was reached.
+  it replaces the best move of the iteration before, provided that move has been
+  searched in the same window or in one below it, so that the new move is known to
+  have come out ahead. It nearly always has been, as the hash move; but with a
+  `Contempt` a draw score at the root is not stored, and the table may still name
+  an older move. Before, everything an unfinished iteration had found was thrown
+  away, and so was an iteration that had just finished when the limit was reached.
 - A window that fails low withdraws what an earlier window of the iteration had
-  found.
+  found, also when the limit is reached in its last nodes.
 - The line is reported as a `lowerbound`: root moves not yet searched can only
   raise the score.
 - With `MultiPV` above 1 or limited strength the last finished iteration still
-  decides, because those compare lines of one depth. A search cut off in its
-  first iteration still has no line, which datagen relies on.
+  decides, because those compare lines of one depth. It does in datagen as well,
+  which records the score: a `lowerbound` is not one (`exact_scores_only`). A
+  search cut off in its first iteration still has no line, which datagen relies on.
 - Not measured in games. On 182 positions from fast games, searched with 15,000,
   25,000, 40,000 and 60,000 nodes a move, 19 of 728 moves changed; a search of
   400,000 nodes preferred the new move in 10 and the old one in 7.
