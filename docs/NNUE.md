@@ -171,9 +171,10 @@ A row holds at most `MAX_CORRECTIONS` (47) corrections. If a network has a row t
 `weights.compact` stays null and the updates read the `i16` rows of the file as before; the wasm
 build always does, to save the memory.
 
-On a two-core Neoverse N1, `bench` (same nodes) gained 13.9% nodes per second: two rounds of both
-binaries at once, one per core, with the cores exchanged between the rounds (+11.8% and +16.0%). The
-x86-64 paths have been compiled, not timed.
+On a two-core Neoverse N1 the time per node falls by 10.3% (11.5% more nodes per second), measured on
+the same nodes: 181 positions from fast games to depth 12, both binaries at once, one per core, and
+again with the cores exchanged. A binary against itself differs by 1.2% in that test. `bench`, two
+rounds of the same kind, had shown +11.8% and +16.0%. The x86-64 paths have been compiled, not timed.
 
 **Refresh loop.** The rebuild sums the removed rows with additions and subtracts that sum once,
 instead of subtracting row by row. With Zig 0.17.0 (LLVM 22) and an Apple CPU model, a loop of

@@ -122,7 +122,7 @@ treats as unreachable.
   in place. Label `network`. Wasm keeps running on the embedded image. The alternative, a
   2 MiB-aligned global with its own `madvise`, leaves the last 168 KiB (the whole head) on
   4 KiB pages.
-- **Continuation history** (`search.zig`): exactly 6 MiB, three huge pages with no slack. Label
+- **Continuation history** (`search.zig`): 1.1 MiB, rounded up to one huge page. Label
   `search`.
 - **Evaluator storage** (`nnue.zig`): the accumulator frames, their move records and the
   evaluation cache of a `Position` are one block. A compile-time check keeps it within one huge

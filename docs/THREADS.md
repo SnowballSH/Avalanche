@@ -13,9 +13,9 @@ waits for them to go idle again, instead of spawning and joining one OS thread
 per move and became the dominant cost at high thread counts.
 
 A worker owns its `Searcher`: the worker thread allocates and initialises it
-after NUMA placement, so its 8.7 MiB of tables are first touched, and
+after NUMA placement, so its 3.8 MiB of tables are first touched, and
 therefore physically allocated, on the node the thread runs on. The largest
-of them, the 6 MiB continuation history, is on huge pages where the OS has
+of them, the 1.1 MiB continuation history, is on a huge page where the OS has
 them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is
 created by the UCI thread, which is not bound, so its tables are not placed.
 `ucinewgame` resets all helpers' heuristics in parallel on their own threads.
@@ -214,7 +214,9 @@ the same nominal depth:
 
 So the clusters pay once the table is full and not before. `bench` runs at 2.3%
 fewer nodes per second. With the depth changes in place the search needs more
-nodes to depth 16 with 4 MiB (+14.1%, +1.0% to +28.8%).
+nodes to depth 16 with 4 MiB (+14.1%, +1.0% to +28.8%), and 5.0% more time to
+depth 12 with 16 MiB (+1.1% to +9.1%, 181 positions, the table cleared before
+each).
 
 An entry is two 64-bit words. `set` takes a lock bit in the second word with
 an atomic OR (`ldseta`, `lock or` on x86), reads the old entry, and stores
