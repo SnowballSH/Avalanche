@@ -112,6 +112,15 @@
   25,000, 40,000 and 60,000 nodes a move, 19 of 728 moves changed; a search of
   400,000 nodes preferred the new move in 10 and the old one in 7.
 
+## Time and a falling score
+
+- An iteration whose score is more than `TmScoreDropThreshold` below the one
+  before multiplies the time planned for the move by `TmScoreDropMultiplier`
+  percent: the move about to be played has just become worse, which is when
+  looking for another pays. Until now the same rule applied to a rising score
+  and a falling one earned nothing.
+- The two values are those tuned for the old direction. Not measured in games.
+
 ## Internal iterative reduction
 
 - A PV node or an expected cut node of depth `IIRDepth` or more is searched one

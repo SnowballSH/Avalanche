@@ -21,8 +21,8 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "TmStabilityBase", .value = 110, .min_value = 95, .max_value = 135, .c_end = 2, .worth_tuning = true },
     .{ .name = "TmStabilityMultiplier", .value = 3, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "TmStabilityMin", .value = 50, .min_value = 30, .max_value = 70, .c_end = 2, .worth_tuning = true },
-    .{ .name = "TmScoreJumpMultiplier", .value = 110, .min_value = 100, .max_value = 150, .c_end = 2.5, .worth_tuning = true },
-    .{ .name = "TmScoreJumpThreshold", .value = 14, .min_value = 5, .max_value = 40, .c_end = 1.75, .r_end = 0.002, .worth_tuning = true },
+    .{ .name = "TmScoreDropMultiplier", .value = 110, .min_value = 100, .max_value = 150, .c_end = 2.5, .worth_tuning = true },
+    .{ .name = "TmScoreDropThreshold", .value = 14, .min_value = 5, .max_value = 40, .c_end = 1.75, .r_end = 0.002, .worth_tuning = true },
     .{ .name = "NodeTmDepth", .value = 4, .min_value = 2, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "NodeTmBase", .value = 144, .min_value = 100, .max_value = 250, .c_end = 8, .worth_tuning = true },
     .{ .name = "NodeTmMultiplier", .value = 174, .min_value = 80, .max_value = 260, .c_end = 10, .worth_tuning = true },
@@ -124,8 +124,8 @@ pub var TmHardFactor: u64 = int_default("TmHardFactor");
 pub var TmStabilityBase: i32 = int_default("TmStabilityBase");
 pub var TmStabilityMultiplier: i32 = int_default("TmStabilityMultiplier");
 pub var TmStabilityMin: i32 = int_default("TmStabilityMin");
-pub var TmScoreJumpMultiplier: i32 = int_default("TmScoreJumpMultiplier");
-pub var TmScoreJumpThreshold: i32 = int_default("TmScoreJumpThreshold");
+pub var TmScoreDropMultiplier: i32 = int_default("TmScoreDropMultiplier");
+pub var TmScoreDropThreshold: i32 = int_default("TmScoreDropThreshold");
 pub var NodeTmDepth: usize = int_default("NodeTmDepth");
 pub var NodeTmBase: i32 = int_default("NodeTmBase");
 pub var NodeTmMultiplier: i32 = int_default("NodeTmMultiplier");

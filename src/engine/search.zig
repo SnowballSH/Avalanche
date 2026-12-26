@@ -30,6 +30,19 @@ pub fn init_lmr() void {
     }
 }
 
+fn score_drop_factor(previous_score: i32, score: i32) f32 {
+    if (previous_score - score <= parameters.TmScoreDropThreshold) return 1.0;
+    return @as(f32, @floatFromInt(parameters.TmScoreDropMultiplier)) / 100.0;
+}
+
+test "time: only a score that falls by more than the threshold earns more time" {
+    const threshold = parameters.TmScoreDropThreshold;
+    try std.testing.expect(score_drop_factor(50, 50 - threshold - 1) > 1.0);
+    try std.testing.expectEqual(@as(f32, 1.0), score_drop_factor(50, 50 - threshold));
+    try std.testing.expectEqual(@as(f32, 1.0), score_drop_factor(50, 50 + threshold + 1));
+    try std.testing.expectEqual(@as(f32, 1.0), score_drop_factor(-hce.MateScore, 0));
+}
+
 inline fn reserve_next_iteration(
     elapsed_ms: u64,
     max_millis: u64,
@@ -712,9 +725,7 @@ pub const Searcher = struct {
                     (@as(f32, @floatFromInt(parameters.TmStabilityMultiplier)) / 100.0) * @as(f32, @floatFromInt(stability)),
             );
 
-            if (score - prev_score > parameters.TmScoreJumpThreshold) {
-                factor *= @as(f32, @floatFromInt(parameters.TmScoreJumpMultiplier)) / 100.0;
-            }
+            factor *= score_drop_factor(prev_score, score);
 
             if (tdepth >= parameters.NodeTmDepth and self.shared.nodes > 0) {
                 const bm_nodes = self.node_spent_table[bm.from][bm.to];
