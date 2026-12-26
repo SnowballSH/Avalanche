@@ -19,9 +19,9 @@ x86_64-v2|x86_64_v2|128-bit vectors, pairwise mulhrs, L1 maddubs, L2 pairs|pmulh
 x86_64-v3|x86_64_v3|256-bit vectors, pairwise mulhrs, L1 maddubs, L2 pairs|vpmulhrsw vpmaddubsw %ymm|vpdpbusd %zmm %k|avx2 bmi2 fma
 x86_64-avxvnni|x86_64_v3+avxvnni|256-bit vectors, pairwise mulhrs, L1 dpbusd, L2 pairs|vpmulhrsw vpdpbusd %ymm|%zmm %k|avx2 bmi2 fma avx_vnni
 x86_64-avx512|x86_64_v4+avx512vnni+avx512vbmi+avx512vbmi2+avx512bitalg+avx512vpopcntdq-prefer_256_bit|512-bit vectors, pairwise mulhrs, L1 dpbusd, L2 pairs|vpmulhrsw vpdpbusd vpcompressb %zmm||avx512bw avx512vl avx512_vnni avx512vbmi avx512_vbmi2 avx512_bitalg avx512_vpopcntdq
-aarch64-v8|generic|128-bit vectors, pairwise umull, L1 extadd, L2 wide|sqxtun sadalp|sdot|
-aarch64-dotprod|generic+v8_2a+dotprod|128-bit vectors, pairwise umull, L1 sdot, L2 wide|sqxtun sdot ldseta?l?||asimddp atomics
-aarch64-apple|apple_m1|128-bit vectors, pairwise umull, L1 sdot, L2 wide|sqxtun sdot ldseta?l?||
+aarch64-v8|generic|128-bit vectors, pairwise umull, L1 extadd, L2 long|sqxtun sadalp|sdot|
+aarch64-dotprod|generic+v8_2a+dotprod|128-bit vectors, pairwise umull, L1 sdot, L2 split|sqxtun sdot ldseta?l?||asimddp atomics
+aarch64-apple|apple_m1|128-bit vectors, pairwise umull, L1 sdot, L2 split|sqxtun sdot ldseta?l?||
 '
 
 # binary name | zig target | tier

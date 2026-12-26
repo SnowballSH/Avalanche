@@ -158,9 +158,9 @@ the table against the fifth: the smaller table stays in the caches better). The 
 taken with 24 output bits and 40 hash bits in an entry.
 
 **Compact feature rows.** An update waits for memory, not for arithmetic: the hottest instructions
-of an update and of a rebuild are the loads of the weight rows, which come from all over a 25 MiB
+of an update and of a rebuild are the loads of the weight rows, which come from all over a 24 MiB
 table. Of the 12,582,912 feature weights of Dianguang-5 only 46,484 (0.37%) do not fit an `i8`, and
-no row has more than 32 of them. `src/engine/nnue/compact_rows.zig` therefore keeps a second form of
+no row has more than 31 of them. `src/engine/nnue/compact_rows.zig` therefore keeps a second form of
 the table, built whenever a network is installed: each row is 1024 `i8`, the weight clamped to that
 range, followed by a list of corrections (column and what the clamping took off). An update adds the
 widened bytes and then applies the corrections of its rows, so the accumulators are the same to the
@@ -365,7 +365,7 @@ network of it was ever used.
 The engine compares all 64 bytes, except the L1 shift, with the header of its own architecture,
 and requires the shift to be at most 7. Whenever a network becomes the active one, embedded or
 loaded with `EvalFile`, the engine derives `head_multi.Prepared` from it: the shift, and the L2
-weights in the order the `pairs` path below multiplies them. A file that does not
+weights in the layout of the L2 path of the build (`wide` reads them from the network). A file that does not
 start with `AVALNNUE` is not a multi-layer network: `WrongArchitecture` if it has exactly the size
 of a single-layer file, `NotANetwork` otherwise. One that starts with it but differs later is
 `UnsupportedHeader`. A single-layer file has no header: its first bytes are

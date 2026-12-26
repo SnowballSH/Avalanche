@@ -9,6 +9,7 @@ const options = @import("../engine/uci/options.zig");
 const arch = @import("../engine/nnue/arch.zig");
 const head_single = @import("../engine/nnue/head_single.zig");
 const head_multi = @import("../engine/nnue/head_multi.zig");
+const compact_rows = @import("../engine/nnue/compact_rows.zig");
 const parity = @import("../engine/nnue/parity.zig");
 const support = @import("support.zig");
 const expect = std.testing.expect;
@@ -677,6 +678,46 @@ test "multi net: incremental accumulators equal a rebuild after every move of ra
                     }
                 }
             }
+        }
+    }
+}
+
+fn set_wide_weights_of_every_row(net: *parity.Net, per_row: usize, values: []const i16) void {
+    const spacing = 21;
+    comptime std.debug.assert(spacing % 2 == 1 and std.math.isPowerOfTwo(arch.HIDDEN_SIZE));
+    for (0..weights.INPUT_SIZE) |row| {
+        for (0..per_row) |i| {
+            const column = (row + i * spacing) % arch.HIDDEN_SIZE;
+            net.layer_1[row * arch.HIDDEN_SIZE + column] = values[(row + i) % values.len];
+        }
+    }
+}
+
+test "multi net: networks whose rows can and cannot be compact follow each other and evaluate like a scalar rebuild" {
+    if (weights.HEAD != .multi) return error.SkipZigTest;
+    support.init_tables();
+    const net = try random_network(0x5eed_0006, .trained_magnitude);
+    defer std.testing.allocator.destroy(net);
+    defer weights.load(weights.EMBEDDED_NAME) catch unreachable;
+    const pos = try support.new_position();
+    defer support.destroy_position(pos);
+    var prng = std.Random.DefaultPrng.init(0x5eed_0007);
+
+    const beyond_i8 = [_]i16{ 128, -129, 1000, std.math.maxInt(i16), std.math.minInt(i16) };
+    const plies = 40;
+    for ([_]usize{ compact_rows.MAX_CORRECTIONS, compact_rows.MAX_CORRECTIONS + 1, compact_rows.MAX_CORRECTIONS }) |per_row| {
+        set_wide_weights_of_every_row(net, compact_rows.MAX_CORRECTIONS + 1, &.{0});
+        set_wide_weights_of_every_row(net, per_row, &beyond_i8);
+        try weights.install(std.mem.asBytes(net));
+        try expectEqual(per_row <= compact_rows.MAX_CORRECTIONS, weights.compact != null);
+
+        pos.set_fen(types.KIWIPETE_FEN);
+        try expect_accumulators_rebuilt(pos);
+        for (0..plies) |_| {
+            const moves = pos.legal_moves();
+            if (moves.len == 0) break;
+            support.play(pos, moves.items()[prng.random().uintLessThan(usize, moves.len)]);
+            try expect_accumulators_rebuilt(pos);
         }
     }
 }
