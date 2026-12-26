@@ -122,6 +122,9 @@
   percent: the move about to be played has just become worse, which is when
   looking for another pays. Until now the same rule applied to a rising score
   and a falling one earned nothing.
+- The test that stops when the next iteration would not finish
+  (`reserve_next_iteration`) is given the time factor without this multiplier: it
+  stops earlier for a larger factor.
 - The two values are those tuned for the old direction. Not measured in games.
 
 ## Internal iterative reduction

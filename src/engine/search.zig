@@ -727,8 +727,6 @@ pub const Searcher = struct {
                     (@as(f32, @floatFromInt(parameters.TmStabilityMultiplier)) / 100.0) * @as(f32, @floatFromInt(stability)),
             );
 
-            factor *= score_drop_factor(prev_score, score);
-
             if (tdepth >= parameters.NodeTmDepth and self.shared.nodes > 0) {
                 const bm_nodes = self.node_spent_table[bm.from][bm.to];
                 const frac = @as(f32, @floatFromInt(bm_nodes)) / @as(f32, @floatFromInt(self.shared.nodes));
@@ -745,7 +743,7 @@ pub const Searcher = struct {
             const elapsed_ms = self.timer.read() / std.time.ns_per_ms;
             const iteration_cost = @max(@as(u64, 1), elapsed_ms -| previous_iteration_end_ms);
             const iteration_nodes = @max(@as(u64, 1), self.shared.nodes -| previous_iteration_nodes);
-            const normal_stop = self.stop_requested() or self.soft_limit_reached(factor);
+            const normal_stop = self.stop_requested() or self.soft_limit_reached(factor * score_drop_factor(prev_score, score));
             const score_delta: i32 = @intCast(@abs(score - prev_score));
             const reserve_stop = !normal_stop and self.uses_clock() and self.ideal_time < self.max_millis and
                 reserve_next_iteration(
