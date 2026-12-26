@@ -6,19 +6,21 @@ Where the engine's large data lives, which of it is on huge pages, and why.
 
 | Data                         | Size                 | Owner                         | Access pattern                                            |
 | ---------------------------- | -------------------- | ----------------------------- | --------------------------------------------------------- |
-| Transposition table          | `Hash` (16 MiB default) | process                    | one random 16-byte entry per node, every thread           |
-| Network weights              | 24.2 MiB             | process, read-only            | two or three random 2 KiB rows per perspective per node   |
-| Continuation history         | 6.0 MiB              | each search thread            | a few 8 KiB sub-tables per node, chosen by the last moves |
+| Transposition table          | `Hash` (16 MiB default) | process                    | one random 64-byte cluster of four entries per node, every thread |
+| Network weights              | 24.2 MiB             | process, read-only            | the output head only, where the compact rows are used      |
+| Compact feature rows         | 14.3 MiB             | process, read-only            | two or three random rows of 1 KiB and a line of corrections per perspective per node (docs/NNUE.md) |
+| Continuation history         | 1.1 MiB              | each search thread            | a few 1.5 KiB sub-tables per node, chosen by the last moves |
 | `Searcher` (other histories) | 473 KiB              | each search thread            | random: corrections 192 KiB, butterfly 32 KiB, PV 79 KiB  |
 | Evaluator storage            | 2.0 MiB              | each `Position`               | two adjacent 4 KiB accumulator frames per node, by ply, and one random 8-byte entry of the 1 MiB evaluation cache |
 | `Position` with Finny table  | 239 KiB              | each `Position`               | board state every node, one 2 KiB Finny entry per refresh; 102 KiB of it is the undo stack (docs/BOARD.md), one 48-byte entry per ply |
 
-A search thread therefore owns 8.7 MiB, not counting its 64 MiB of mostly untouched stack, which
+A search thread therefore owns 3.8 MiB, not counting its 64 MiB of mostly untouched stack, which
 Windows nevertheless counts against the commit limit (docs/THREADS.md, "Smaller items").
 
-With 4 KiB pages the first three rows alone are thousands of pages, far beyond the 64 to 96
+With 4 KiB pages the first four rows alone are thousands of pages, far beyond the 64 to 96
 entries of a first-level data TLB and, with the hash table, beyond the second level as well. On
-2 MiB pages the network is 13 entries and a thread's continuation history is 3.
+2 MiB pages the network is 13 entries, the compact rows are 8 and a thread's continuation
+history is 1.
 
 ## `large_memory` (`src/platform/large_memory.zig`)
 
@@ -170,7 +172,8 @@ an Apple M4, kernel 7.1), `bench` with the default 16 MiB hash and one thread. F
 | Page tables (`VmPTE`) | 216 kB                                          | 204 kB                   |
 
 The 1.6 MiB of extra resident memory is the rounding of the network to 13 whole huge pages. The
-table was taken before the evaluator storage became a block: each `Position` now adds one more
+table was taken before the compact feature rows (a block of 16,384 kB), before the continuation
+history shrank to 1.1 MiB (a block of 2,048 kB) and before the evaluator storage became a block: each `Position` now adds one more
 huge page (2,048 kB) where it had 1 MiB of C-allocator memory, and `bench` has two.
 
 Page faults and CPU time from `perf stat` (the fault counts are exact; the machine was heavily

@@ -49,6 +49,16 @@ comptime {
 
 const large_memory = platform.large_memory;
 
+/// Entries that share a cache line. A position may be stored in any entry of its cluster.
+pub const CLUSTER_SIZE: usize = CLUSTER_BYTES / @sizeOf(Item);
+const CLUSTER_BYTES = 64;
+
+comptime {
+    if (large_memory.ALIGNMENT % CLUSTER_BYTES != 0) {
+        @compileError("a cluster of the transposition table must not straddle two cache lines");
+    }
+}
+
 pub const Sharing = enum {
     private,
     search_threads,
@@ -104,9 +114,9 @@ pub const TranspositionTable = struct {
         if (mb != 0 and bytes / MB != mb) {
             return;
         }
-        const requested_size: usize = @intCast(@max(1, @min(bytes / @sizeOf(Item), std.math.maxInt(usize))));
+        const clusters: usize = @intCast(@max(1, @min(bytes / CLUSTER_BYTES, std.math.maxInt(usize) / CLUSTER_BYTES)));
 
-        const new_data = large_memory.alloc_populated(i128, requested_size, "hash", self.parallelism(), self.placement()) catch return;
+        const new_data = large_memory.alloc_populated(i128, clusters * CLUSTER_SIZE, "hash", self.parallelism(), self.placement()) catch return;
 
         self.deinit();
         self.data = new_data;
@@ -125,20 +135,62 @@ pub const TranspositionTable = struct {
         self.age +%= 1;
     }
 
-    pub inline fn index(self: *TranspositionTable, hash: u64) usize {
+    /// The first entry of the cluster of `hash`.
+    pub inline fn index(self: *const TranspositionTable, hash: u64) usize {
+        return CLUSTER_SIZE * scale(hash, self.size / CLUSTER_SIZE);
+    }
+
+    inline fn scale(hash: u64, clusters: usize) usize {
         if (comptime @bitSizeOf(usize) <= 32) {
             // Same result as the u128 form using only 64-bit multiplies, since
             // 128-bit products lower to a slow libcall on 32-bit targets.
-            const size: u64 = self.size;
+            const size: u64 = clusters;
             const hi = (hash >> 32) * size;
             const lo = ((hash & 0xFFFF_FFFF) * size) >> 32;
             return @intCast((hi + lo) >> 32);
         }
-        return @as(usize, @intCast(@as(u128, @intCast(hash)) * @as(u128, @intCast(self.size)) >> 64));
+        return @as(usize, @intCast(@as(u128, @intCast(hash)) * @as(u128, @intCast(clusters)) >> 64));
     }
 
     const LOCK_BIT: i64 = @bitCast(@as(u64, 1) << (@bitOffsetOf(Item, "locked") - @bitSizeOf(i64)));
     const REPLACEMENT_DEPTH_MARGIN: u16 = 4;
+    const DEPTH_PER_AGE: i32 = 8;
+
+    inline fn cluster(self: *TranspositionTable, hash: u64) *[CLUSTER_SIZE]i128 {
+        return self.data[self.index(hash)..][0..CLUSTER_SIZE];
+    }
+
+    inline fn key_of(p: *i128) u32 {
+        comptime std.debug.assert(@bitOffsetOf(Item, "key") == 0);
+        return @truncate(@as(u64, @bitCast(platform.atomic_load(i64, @as(*i64, @ptrFromInt(@intFromPtr(p))), .monotonic))));
+    }
+
+    /// What losing an entry costs: its depth, less for every search since it was stored.
+    inline fn worth(self: *const TranspositionTable, entry: Item) i32 {
+        if (entry.flag == Bound.None) return std.math.minInt(i32);
+        return @as(i32, entry.depth) - DEPTH_PER_AGE * @as(i32, self.age -% entry.age);
+    }
+
+    /// The entry that holds this position, or else the one worth least.
+    inline fn slot_for(self: *TranspositionTable, hash: u64) *i128 {
+        const slots = self.cluster(hash);
+        var least: *i128 = &slots[0];
+        var least_worth: i32 = std.math.maxInt(i32);
+        for (slots) |*slot| {
+            const words = [2]i64{
+                platform.atomic_load(i64, @as(*i64, @ptrFromInt(@intFromPtr(slot))), .monotonic),
+                platform.atomic_load(i64, @as(*i64, @ptrFromInt(@intFromPtr(slot) + 8)), .monotonic),
+            };
+            const entry: Item = @bitCast(@as(i128, @bitCast(words)));
+            if (entry.flag != Bound.None and entry.key == @as(u32, @truncate(hash))) return slot;
+            const entry_worth = self.worth(entry);
+            if (entry_worth < least_worth) {
+                least_worth = entry_worth;
+                least = slot;
+            }
+        }
+        return least;
+    }
 
     inline fn load_snapshot(p: *i128) ?Item {
         const w1_before = platform.atomic_load(i64, @as(*i64, @ptrFromInt(@intFromPtr(p) + 8)), .acquire);
@@ -154,8 +206,7 @@ pub const TranspositionTable = struct {
 
     pub inline fn set(self: *TranspositionTable, hash: u64, entry: Item) void {
         if (self.size == 0) return;
-        const idx = self.index(hash);
-        const p = &self.data[idx];
+        const p = self.slot_for(hash);
 
         const w1_ptr = @as(*i64, @ptrFromInt(@intFromPtr(p) + 8));
         const old_w1 = platform.atomic_rmw(i64, w1_ptr, .Or, LOCK_BIT, .acquire);
@@ -201,11 +252,11 @@ pub const TranspositionTable = struct {
 
     pub inline fn get(self: *TranspositionTable, hash: u64) ?Item {
         if (self.size == 0) return null;
-        const p = &self.data[self.index(hash)];
-        const entry = load_snapshot(p) orelse return null;
-
-        if (entry.flag != Bound.None and entry.key == @as(u32, @truncate(hash))) {
-            return entry;
+        const key: u32 = @truncate(hash);
+        for (self.cluster(hash)) |*slot| {
+            if (key_of(slot) != key) continue;
+            const entry = load_snapshot(slot) orelse continue;
+            if (entry.flag != Bound.None and entry.key == key) return entry;
         }
         return null;
     }

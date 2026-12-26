@@ -188,6 +188,34 @@ no measured gain.
 
 ### Transposition table
 
+The table is an array of clusters of four entries, 64 bytes, aligned to the
+cache line: the high bits of the hash choose the cluster, and a position may be
+in any of its entries, so a probe touches one line as it did when the hash chose
+a single entry. A store goes to the entry that already holds the position, where
+an exact score, a new search or a depth no more than `REPLACEMENT_DEPTH_MARGIN`
+(4) below the stored one replaces it. A position not in the cluster takes the
+entry worth least: an empty one, else the one with the smallest depth less
+`DEPTH_PER_AGE` (8) for every search since it was stored. With one entry per
+hash a new position always replaced the old one, so a quiescence result of depth
+0 could take the place of any entry of the main search.
+
+Measured on a two-core Neoverse N1 over the 50 `bench` positions, nodes to a
+fixed depth against one entry per hash, geometric mean of the paired ratios. The
+search was built for this without its depth changes that depend on finding an
+entry (internal iterative reduction, singular extensions, the reduction term for
+a deep entry), because with them a table that keeps more also searches deeper at
+the same nominal depth:
+
+| Hash | Depth | Nodes | 95% interval |
+|---|---|---|---|
+| 1 MiB | 17 | -14.0% | -24.1% to -2.6% |
+| 1 MiB | 16 | -10.2% | -21.5% to +2.7% |
+| 4 MiB | 15 | -1.3% | -11.1% to +9.6% |
+
+So the clusters pay once the table is full and not before. `bench` runs at 2.3%
+fewer nodes per second. With the depth changes in place the search needs more
+nodes to depth 16 with 4 MiB (+14.1%, +1.0% to +28.8%).
+
 An entry is two 64-bit words. `set` takes a lock bit in the second word with
 an atomic OR (`ldseta`, `lock or` on x86), reads the old entry, and stores
 both words, the second with a new 15-bit sequence number. `get` reads the
