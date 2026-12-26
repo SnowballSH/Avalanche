@@ -225,7 +225,7 @@ pub const TranspositionTable = struct {
             stored_entry.locked = false;
             const entry_as_i128: i128 = @as(i128, @bitCast(stored_entry));
             const words: [2]i64 = @as([2]i64, @bitCast(entry_as_i128));
-            platform.atomic_store(i64, w0_ptr, words[0], .monotonic);
+            platform.atomic_store(i64, w0_ptr, words[0], .release);
             platform.atomic_store(i64, w1_ptr, words[1], .release);
         } else {
             platform.atomic_store(i64, w1_ptr, old_w1, .release);

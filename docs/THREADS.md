@@ -233,7 +233,10 @@ both words, the second with a new 15-bit sequence number. `get` reads the
 second word, the first, and the second again (`ldapr`, plain loads on x86)
 and rejects an entry whose second word changed or is locked. A reader can
 therefore not see words from two different stores, short of exactly 32768
-stores to that entry between its two reads of the second word. An entry
+stores to that entry between its two reads of the second word. The first word is
+stored with release order, so that whoever reads it also sees the lock taken
+before it: the atomic OR has acquire order only, and without the release AArch64
+may show the new first word next to the old, unlocked second one. An entry
 also records whether its node was on the principal variation (`was_pv`);
 the search writes that bit and does not read it.
 
