@@ -94,6 +94,24 @@
   less time (2.7% to 13.6%); to depth 13, 2.7% fewer nodes (-8.8% to +3.8%). Not
   measured in games.
 
+## An iteration that is cut off
+
+- When a limit ends an iteration, the move that last raised alpha at the root in
+  it replaces the best move of the iteration before: it was searched deeper than
+  the old choice and came out ahead of it, the hash move being searched first.
+  Before, everything an unfinished iteration had found was thrown away, and so was
+  an iteration that had just finished when the limit was reached.
+- A window that fails low withdraws what an earlier window of the iteration had
+  found.
+- The line is reported as a `lowerbound`: root moves not yet searched can only
+  raise the score.
+- With `MultiPV` above 1 or limited strength the last finished iteration still
+  decides, because those compare lines of one depth. A search cut off in its
+  first iteration still has no line, which datagen relies on.
+- Not measured in games. On 182 positions from fast games, searched with 15,000,
+  25,000, 40,000 and 60,000 nodes a move, 19 of 728 moves changed; a search of
+  400,000 nodes preferred the new move in 10 and the old one in 7.
+
 ## Internal iterative reduction
 
 - A PV node or an expected cut node of depth `IIRDepth` or more is searched one

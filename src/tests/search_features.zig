@@ -63,6 +63,49 @@ test "multipv: interrupted iterations never mix depths or promote stale lines" {
     }
 }
 
+const Iteration = struct { best_move: u16, nodes: u64 };
+
+fn iterate(f: *support.SearchFixture, depth: u8) Iteration {
+    f.renew_searcher();
+    _ = f.run(depth);
+    return .{ .best_move = f.searcher.best_move.to_u16(), .nodes = f.searcher.total_nodes() };
+}
+
+fn count_moves_taken_from_cut_off_iteration(f: *support.SearchFixture, depth: u8, before: Iteration, after: Iteration) !usize {
+    var taken: usize = 0;
+    var budget = before.nodes;
+    while (budget + search.LIMIT_CHECK_INTERVAL < after.nodes) : (budget += search.LIMIT_CHECK_INTERVAL) {
+        f.renew_searcher();
+        f.searcher.max_nodes = budget;
+        _ = f.run(null);
+        try expect(f.searcher.total_nodes() < after.nodes);
+        try expect_consistent_lines(f.searcher);
+
+        const played = f.searcher.best_move.to_u16();
+        if (f.searcher.lines[0].depth < depth) {
+            try expectEqual(before.best_move, played);
+        } else if (played == after.best_move) {
+            taken += 1;
+        }
+    }
+    return taken;
+}
+
+test "search: a better move found by an iteration that is cut off is played" {
+    for (bench.FENS) |fen| {
+        var f = try support.SearchFixture.init(fen);
+        defer f.deinit();
+        var before = iterate(&f, 1);
+        for (2..10) |depth| {
+            const after = iterate(&f, @intCast(depth));
+            if (after.best_move != before.best_move and
+                try count_moves_taken_from_cut_off_iteration(&f, @intCast(depth), before, after) > 0) return;
+            before = after;
+        }
+    }
+    return error.NoMoveTakenFromACutOffIteration;
+}
+
 test "go mate: stops once a short enough mate is proven" {
     var f = try support.SearchFixture.init("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4");
     defer f.deinit();

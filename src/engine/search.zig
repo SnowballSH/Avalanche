@@ -214,7 +214,7 @@ pub const NodeType = enum {
 
 pub const MAX_THREADS = 512;
 const STOP_CHECK_INTERVAL = 16;
-const LIMIT_CHECK_INTERVAL = 1024;
+pub const LIMIT_CHECK_INTERVAL = 1024;
 
 comptime {
     if (LIMIT_CHECK_INTERVAL % STOP_CHECK_INTERVAL != 0) {
@@ -367,6 +367,8 @@ pub const Searcher = struct {
     root_excluded_count: usize = 0,
     lines: [MAX_MULTI_PV]RootLine = undefined,
     line_count: usize = 0,
+    root_improvement: RootLine = .{},
+    root_improved: bool = false,
     ponder_move: types.Move = types.Move.empty(),
     info_out: ?*std.Io.Writer = null,
     reported_depth: usize = 0,
@@ -670,9 +672,13 @@ pub const Searcher = struct {
             }
             self.root_excluded_count = 0;
             if (interrupted) {
-                if (pv_index == 0) break :outer;
                 // Lines not re-searched at this depth carry incomparable scores.
-                self.line_count = pv_index;
+                if (pv_index > 0) {
+                    self.line_count = pv_index;
+                } else if (self.root_improved and self.line_count > 0 and pv_target == 1) {
+                    self.lines[0] = self.root_improvement;
+                    self.line_count = 1;
+                } else break :outer;
             }
             self.sort_lines();
 
@@ -691,7 +697,7 @@ pub const Searcher = struct {
             }
 
             if (!self.silent_output) {
-                self.report_iteration(out, pos, self.collect_stats());
+                self.report_iteration(out, pos, if (interrupted and pv_index == 0) .lower else .exact, self.collect_stats());
             }
 
             if (interrupted) break;
@@ -792,6 +798,7 @@ pub const Searcher = struct {
         self.ply = 0;
         self.seldepth = 0;
         self.reported_depth = tdepth;
+        self.root_improved = false;
 
         var alpha = -hce.MateScore;
         var beta = hce.MateScore;
@@ -836,6 +843,7 @@ pub const Searcher = struct {
             }
 
             if (score <= alpha) {
+                self.root_improved = false;
                 beta = @divTrunc(alpha + beta, 2);
                 alpha = @max(alpha - delta, -hce.MateScore);
             } else if (score >= beta) {
@@ -883,9 +891,9 @@ pub const Searcher = struct {
         };
     }
 
-    fn report_iteration(self: *const Searcher, w: *std.Io.Writer, pos: *const position.Position, stats: InfoStats) void {
+    fn report_iteration(self: *const Searcher, w: *std.Io.Writer, pos: *const position.Position, bound: ScoreBound, stats: InfoStats) void {
         for (self.lines[0..@min(self.line_count, self.multi_pv)], 1..) |*line, multipv| {
-            print_line(w, pos, line, multipv, .exact, stats);
+            print_line(w, pos, line, multipv, bound, stats);
         }
     }
 
@@ -1698,6 +1706,11 @@ pub const Searcher = struct {
                     best_move = move;
                     alpha = score;
 
+                    if (is_root and self.thread_id == 0) {
+                        self.capture_root_line(&self.root_improvement, score, self.reported_depth);
+                        self.root_improved = true;
+                    }
+
                     if (alpha >= beta) {
                         break;
                     }
@@ -2099,7 +2112,7 @@ test "info lines: candidates searched beyond MultiPV for a limited strength are 
 
     var buf: [2048]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    s.report_iteration(&w, &case.pos, InfoLineCase.STATS);
+    s.report_iteration(&w, &case.pos, .exact, InfoLineCase.STATS);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, w.buffered(), LINE_ENDING));
     try std.testing.expect(std.mem.find(u8, w.buffered(), "multipv 2 ") != null);
     try std.testing.expect(std.mem.find(u8, w.buffered(), "multipv 3 ") == null);
@@ -2118,7 +2131,7 @@ test "info lines: every line of an iteration reaches the output as one whole wri
     try std.testing.expect(line_len <= buf.len and line_count * line_len > buf.len);
 
     var probe = WriteProbe.init(&buf);
-    s.report_iteration(&probe.interface, &case.pos, InfoLineCase.STATS);
+    s.report_iteration(&probe.interface, &case.pos, .exact, InfoLineCase.STATS);
     try std.testing.expectEqual(@as(usize, 0), probe.writes_ending_inside_a_line);
     try std.testing.expectEqual(@as(usize, line_count), probe.writes);
 }
