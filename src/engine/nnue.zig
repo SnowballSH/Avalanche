@@ -96,23 +96,46 @@ fn feature_row(
 }
 
 const UPDATE_LANES: usize = 32;
+const REFRESH_LANES: usize = 32;
 
 const Perspective = [weights.HIDDEN_SIZE]i16;
 
 const Lanes = @Vector(UPDATE_LANES, i16);
+const RefreshLanes = @Vector(REFRESH_LANES, i16);
 
 const WideRows = struct {
+    const Row = *const [weights.HIDDEN_SIZE]i16;
+
     layer_1: *const @FieldType(weights.NNUEWeights, "layer_1"),
+
+    inline fn at(self: WideRows, row: usize) Row {
+        return self.layer_1[row * weights.HIDDEN_SIZE ..][0..weights.HIDDEN_SIZE];
+    }
+
+    inline fn row_lanes(row: Row, i: usize) RefreshLanes {
+        return row[i..][0..REFRESH_LANES].*;
+    }
 
     inline fn lanes(self: WideRows, row: usize, i: usize) Lanes {
         return self.layer_1[row * weights.HIDDEN_SIZE + i ..][0..UPDATE_LANES].*;
     }
 
     inline fn correct(_: WideRows, comptime _: bool, _: usize, _: *Perspective) void {}
+    inline fn correct_both(_: WideRows, comptime _: bool, _: usize, _: *Perspective, _: *Perspective) void {}
 };
 
 const CompactRows = struct {
+    const Row = *const [weights.HIDDEN_SIZE]i8;
+
     rows: @typeInfo(@TypeOf(weights.compact)).optional.child,
+
+    inline fn at(self: CompactRows, row: usize) Row {
+        return &self.rows[row].low;
+    }
+
+    inline fn row_lanes(row: Row, i: usize) RefreshLanes {
+        return @as(@Vector(REFRESH_LANES, i8), row[i..][0..REFRESH_LANES].*);
+    }
 
     inline fn lanes(self: CompactRows, row: usize, i: usize) Lanes {
         return @as(@Vector(UPDATE_LANES, i8), self.rows[row].low[i..][0..UPDATE_LANES].*);
@@ -120,6 +143,10 @@ const CompactRows = struct {
 
     inline fn correct(self: CompactRows, comptime added: bool, row: usize, accumulator: *Perspective) void {
         self.rows[row].correct(added, accumulator);
+    }
+
+    inline fn correct_both(self: CompactRows, comptime added: bool, row: usize, cached: *Perspective, copy: *Perspective) void {
+        self.rows[row].correct_both(added, cached, copy);
     }
 };
 
@@ -152,21 +179,24 @@ fn refresh_rows(cached: *align(64) Perspective, dst: *align(64) Perspective, add
 }
 
 inline fn refresh_rows_of(source: anytype, cached: *align(64) Perspective, dst: *align(64) Perspective, add_rows: []const usize, sub_rows: []const usize) void {
+    const Source = @TypeOf(source);
+    var add_pointers: [64]Source.Row = undefined;
+    var sub_pointers: [64]Source.Row = undefined;
+    for (add_pointers[0..add_rows.len], add_rows) |*pointer, row| pointer.* = source.at(row);
+    for (sub_pointers[0..sub_rows.len], sub_rows) |*pointer, row| pointer.* = source.at(row);
     var i: usize = 0;
-    while (i < weights.HIDDEN_SIZE) : (i += UPDATE_LANES) {
-        var lanes: Lanes = cached[i..][0..UPDATE_LANES].*;
+    while (i < weights.HIDDEN_SIZE) : (i += REFRESH_LANES) {
+        var lanes: RefreshLanes = cached[i..][0..REFRESH_LANES].*;
         // Summed and subtracted once: LLVM miscompiles a row-by-row subtraction here (docs/NNUE.md, "Refresh loop").
-        var removed: Lanes = @splat(0);
-        for (add_rows) |row| lanes +%= source.lanes(row, i);
-        for (sub_rows) |row| removed +%= source.lanes(row, i);
+        var removed: RefreshLanes = @splat(0);
+        for (add_pointers[0..add_rows.len]) |row| lanes +%= Source.row_lanes(row, i);
+        for (sub_pointers[0..sub_rows.len]) |row| removed +%= Source.row_lanes(row, i);
         lanes -%= removed;
-        cached[i..][0..UPDATE_LANES].* = lanes;
-        dst[i..][0..UPDATE_LANES].* = lanes;
+        cached[i..][0..REFRESH_LANES].* = lanes;
+        dst[i..][0..REFRESH_LANES].* = lanes;
     }
-    inline for (.{ cached, dst }) |accumulator| {
-        for (add_rows) |row| source.correct(true, row, accumulator);
-        for (sub_rows) |row| source.correct(false, row, accumulator);
-    }
+    for (add_rows) |row| source.correct_both(true, row, cached, dst);
+    for (sub_rows) |row| source.correct_both(false, row, cached, dst);
 }
 
 pub const Accumulator = struct {

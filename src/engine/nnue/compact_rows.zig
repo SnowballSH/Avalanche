@@ -37,6 +37,14 @@ pub const CompactRow = extern struct {
             if (added) sum.* +%= correction.excess else sum.* -%= correction.excess;
         }
     }
+
+    pub inline fn correct_both(self: *const CompactRow, comptime added: bool, accumulator: *arch.Accumulator, copy: *arch.Accumulator) void {
+        for (self.corrections[0..self.correction_count]) |correction| {
+            const sum = if (added) accumulator[correction.column] +% correction.excess else accumulator[correction.column] -% correction.excess;
+            accumulator[correction.column] = sum;
+            copy[correction.column] = sum;
+        }
+    }
 };
 
 comptime {

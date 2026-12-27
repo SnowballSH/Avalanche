@@ -110,7 +110,9 @@ record the piece changes in it, and `commit` closes it; for a king move it compa
 mirror side of the king's old and new square and marks that perspective for a rebuild if they
 differ. `commit` then looks the new position up in the evaluation cache. If its evaluation is
 there, the frame is left as a record: nothing is computed, and nothing will be unless a
-descendant needs it. Otherwise the frame's accumulators are computed at once.
+descendant needs it. The same goes for a move that gives check: the search does not evaluate a
+position in check, so such a position is never in the cache either, and its accumulators used to
+be computed on every visit. Otherwise the frame's accumulators are computed at once.
 
 Bringing a perspective of the current frame up to date walks down the stack to the nearest frame
 that holds this perspective and applies the recorded changes frame by frame on the way back up,
@@ -166,6 +168,11 @@ range, followed by a list of corrections (column and what the clamping took off)
 widened bytes and then applies the corrections of its rows, so the accumulators are the same to the
 bit. A row is 17 cache lines in the usual case (up to 15 corrections share the line of their count)
 where it was 32. The form costs 14.3 MiB, shared by all threads.
+
+A rebuild writes its result to two places, the Finny table and the current frame. The corrections
+are applied to the table's copy and each result is stored in both, instead of running the list once
+for each. The rebuild also turns its row numbers into pointers before the loop over the lanes, which
+otherwise multiplies every row number by the size of a row again for each group of lanes.
 
 A row holds at most `MAX_CORRECTIONS` (47) corrections. If a network has a row that needs more,
 `weights.compact` stays null and the updates read the `i16` rows of the file as before; the wasm
