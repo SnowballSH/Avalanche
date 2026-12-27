@@ -416,3 +416,27 @@ test "search: a node whose moves all fail low names no best move of its own and 
     try expectEqual(@as(u8, depth), with_hash_move.depth);
     try expectEqual(seeded.bestmove.to_u16(), with_hash_move.bestmove.to_u16());
 }
+
+fn negamax_below_the_root(f: *support.SearchFixture, comptime node: search.NodeType, depth: usize, alpha: i32, beta: i32) i32 {
+    const s = f.searcher;
+    s.ply = 1;
+    s.root_history_len = s.hash_history.items.len - 1;
+    s.time_stop = false;
+    return switch (f.pos.turn) {
+        inline else => |turn| s.negamax(f.pos, turn, .scaled, depth, alpha, beta, false, node, false),
+    };
+}
+
+test "search: no move better than a repetition that is offered leaves an upper bound in the table" {
+    var f = try support.SearchFixture.init("k7/8/8/8/8/8/4Q3/7K w - - 0 1");
+    defer f.deinit();
+    const s = f.searcher;
+    for ([_][]const u8{ "h1h2", "a8a7", "h2h1" }) |text| {
+        s.move_history[0] = try support.play_uci(f.pos, text);
+        try s.hash_history.append(f.pos.hash);
+    }
+    s.moved_piece_history[0] = .WHITE_KING;
+
+    try expectEqual(@as(i32, 0), negamax_below_the_root(&f, .PV, 4, -5000, 5000));
+    try expectEqual(tt.Bound.Upper, s.ttable.get(f.pos.hash).?.flag);
+}

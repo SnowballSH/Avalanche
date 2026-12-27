@@ -1329,10 +1329,12 @@ pub const Searcher = struct {
 
         const repetition_ply = self.hash_history.items.len -| self.root_history_len;
         const upcoming_draw = self.contempt_score();
+        var alpha_to_beat = initial_alpha;
         if (!is_root and alpha < upcoming_draw and
             cuckoo.has_upcoming_repetition(pos, self.hash_history.items, @as(u32, @intCast(repetition_ply))))
         {
             alpha = upcoming_draw;
+            alpha_to_beat = alpha;
             if (alpha >= beta) {
                 return alpha;
             }
@@ -1899,9 +1901,9 @@ pub const Searcher = struct {
         if (self.exclude_move[self.ply].to_u16() == 0 and !(is_root and self.root_excluded_count > 0)) {
             if (!in_check and
                 !(is_root and self.root_restricted) and
-                !(best_score > initial_alpha and (best_move.is_capture() or best_move.is_promotion())) and
+                !(best_score > alpha_to_beat and (best_move.is_capture() or best_move.is_promotion())) and
                 !(best_score >= initial_beta and best_score <= static_eval) and
-                !(best_score <= initial_alpha and best_score >= static_eval))
+                !(best_score <= alpha_to_beat and best_score >= static_eval))
             {
                 update_correction(self.pawn_correction_entry(pos, color), best_score, static_eval, depth);
                 update_correction(self.nonpawn_correction_entry(pos, color, .White), best_score, static_eval, depth);
@@ -1914,7 +1916,7 @@ pub const Searcher = struct {
                 tt.Bound.Upper
             else if (best_score >= initial_beta)
                 tt.Bound.Lower
-            else if (best_score <= initial_alpha)
+            else if (best_score <= alpha_to_beat)
                 tt.Bound.Upper
             else
                 tt.Bound.Exact;

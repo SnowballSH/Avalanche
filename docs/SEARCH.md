@@ -89,6 +89,12 @@
   highest says nothing about which move is best. Such a node is stored with the
   hash move it was entered with, or with none. Before, the move with the highest
   bound was stored over it.
+- The alpha that has to be raised is not always the one the node was called
+  with. If the side to move can repeat a position, `negamax` raises alpha to the
+  draw score first, and what does not beat that is an upper bound
+  (`alpha_to_beat`). It used to be stored as an exact score if it was above the
+  alpha of the call: a drawn score that depends on the moves played before,
+  which every other path to the position then took for its value.
 - Measured on 181 positions from fast games against the version before, two-core
   Neoverse N1: 6.6% fewer nodes to depth 12 (95% interval 1.2% to 11.8%) and 8.3%
   less time (2.7% to 13.6%); to depth 13, 2.7% fewer nodes (-8.8% to +3.8%). Not
