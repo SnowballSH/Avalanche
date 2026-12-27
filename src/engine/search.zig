@@ -1731,7 +1731,8 @@ pub const Searcher = struct {
                 }
             }
 
-            const new_depth = @as(usize, @intCast(@as(i32, @intCast(depth)) + extension - 1));
+            const settled = on_pv and !is_root and alpha > initial_alpha and best_move.to_u16() != 0 and depth > 2 and depth < 12;
+            const new_depth = @as(usize, @intCast(@as(i32, @intCast(depth)) + extension - 1 - @intFromBool(settled)));
 
             const nodes_before = self.shared.nodes;
 

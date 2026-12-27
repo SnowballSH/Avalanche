@@ -396,6 +396,9 @@
 - Late moves are reduced one ply less where the correction histories move the
   evaluation by more than `LMRCorrectionMargin`: the network is known to be wrong
   about positions like this one.
+- Once a move has raised alpha in a PV node below the root, the moves after it are
+  searched one ply shallower (depths 3 to 11). They have a good move to beat now,
+  and most of them do not.
 
 ## Move picking
 
