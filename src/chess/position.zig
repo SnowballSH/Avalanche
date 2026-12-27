@@ -71,7 +71,8 @@ pub const Position = struct {
 
     checkers: types.Bitboard = 0,
     pinned: types.Bitboard = 0,
-    /// Squares the opponent attacks, as if the king to move were not in the way. Set by `generate_legal_moves`.
+    /// Squares the opponent attacks, as if the king to move were not in the way. Set by `generate_legal_moves`;
+    /// `generate_q_moves`, whose few quiet moves are not worth it, sets it to none.
     threatened: types.Bitboard = 0,
 
     castling: castling.Setup = .{},
@@ -1010,6 +1011,8 @@ pub const Position = struct {
         const rel_north = if (color == types.Color.White) types.Direction.North else types.Direction.South;
         const rel_northwest = if (color == types.Color.White) types.Direction.NorthWest else types.Direction.SouthEast;
         const rel_northeast = if (color == types.Color.White) types.Direction.NorthEast else types.Direction.SouthWest;
+
+        self.threatened = 0;
 
         const occupied_without_king = all_bb ^ types.SquareIndexBB[our_king.index()];
         b1 = tables.get_attacks(types.PieceType.King, our_king, all_bb) & them_bb;

@@ -148,8 +148,9 @@
   move, divided by `LMRHistoryDivisor`. Captures use the main history alone,
   and so does every move of a node that follows a null move or is a singular
   verification (see "Continuation history").
-- The three tables share one bonus and gravity rule, so the sum that the
-  divisor applies to spans about three times the range of one.
+- The three tables share one bonus and gravity rule, and the evaluation swings
+  that the main history also learns from follow the same gravity, so the sum
+  that the divisor applies to spans about three times the range of one.
 
 - Two more terms, each one ply:
   - The next ply has had more than `LMRCutoffCount` beta cutoffs since the
@@ -296,7 +297,7 @@ counts do not move.
   exchanges. Most quiet moves tie, so "find the maximum and swap it in" or
   any stable sort searches a different tree.
 - The search uses the 0-based pick number for the reduction tables and its
-  `index > 0` and `index > 1` tests, and asks whether the pick is a winning
+  `index > 1` test, and asks whether the pick is a winning
   capture: a score of at least 1,000,000 - 32768. That is a test on the
   score, so a queen-promotion capture counts as winning even when its
   exchange loses.

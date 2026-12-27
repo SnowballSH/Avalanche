@@ -220,6 +220,19 @@ fn expect_threatened_squares(_: void, pos: *position.Position, _: []const types.
     }
 }
 
+fn expect_no_threatened_squares_after_captures(_: void, pos: *position.Position, _: []const types.Move) !void {
+    var captures: types.MoveList = .{};
+    switch (pos.turn) {
+        .White => pos.generate_q_moves(.White, &captures),
+        .Black => pos.generate_q_moves(.Black, &captures),
+    }
+    try expectEqual(@as(types.Bitboard, 0), pos.threatened);
+}
+
+test "movegen: the capture generator does not leave the attacked squares of an earlier position" {
+    try walk_random_games(0x57A1E_A77AC45, 4, 60, {}, expect_no_threatened_squares_after_captures);
+}
+
 test "movegen: the legal generator leaves the squares the opponent attacks" {
     try walk_random_games(0x7E57_A77A_C4ED_5EED, 20, 120, {}, expect_threatened_squares);
 }
