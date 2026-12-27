@@ -414,27 +414,33 @@ pub const NNUE = struct {
             if (states[base].rebuild[p]) {
                 self.rebuild_perspective(pos, perspective);
                 states[self.depth].computed[p] = true;
+                // The parent too, so that the siblings of this position are updated and not rebuilt.
+                if (base < self.depth) self.apply_frame(.backward, self.depth, perspective, king_bucket_state(pos, perspective));
                 return;
             }
         }
         if (base == self.depth) return;
         const king = king_bucket_state(pos, perspective);
-        for (base + 1..@as(usize, self.depth) + 1) |frame| self.apply_frame(frame, perspective, king);
+        for (base + 1..@as(usize, self.depth) + 1) |frame| self.apply_frame(.forward, frame, perspective, king);
     }
 
-    fn apply_frame(self: *NNUE, frame: usize, comptime perspective: types.Color, king: KingBucketState) void {
+    /// Computes `frame` from the one below it, or backward, by taking the move of `frame` back, the one below from `frame`.
+    fn apply_frame(self: *NNUE, comptime direction: enum { forward, backward }, frame: usize, comptime perspective: types.Color, king: KingBucketState) void {
         const storage = self.storage.?;
         const changes = &storage.states[frame];
-        const dst = storage.frames[frame].perspective(perspective);
-        const src = storage.frames[frame - 1].perspective(perspective);
+        const before = storage.frames[frame - 1].perspective(perspective);
+        const after = storage.frames[frame].perspective(perspective);
         inline for (MOVE_SHAPES) |shape| {
             if (changes.add_count == shape.added and changes.sub_count == shape.removed) {
-                var add_rows: [shape.added]usize = undefined;
-                var sub_rows: [shape.removed]usize = undefined;
-                inline for (&add_rows, changes.adds[0..shape.added]) |*row, feature| row.* = feature_row(feature.piece, feature.square, perspective, king);
-                inline for (&sub_rows, changes.subs[0..shape.removed]) |*row, feature| row.* = feature_row(feature.piece, feature.square, perspective, king);
-                apply_rows(shape.added, shape.removed, dst, src, add_rows, sub_rows);
-                changes.computed[@backingInt(perspective)] = true;
+                var added_rows: [shape.added]usize = undefined;
+                var removed_rows: [shape.removed]usize = undefined;
+                inline for (&added_rows, changes.adds[0..shape.added]) |*row, feature| row.* = feature_row(feature.piece, feature.square, perspective, king);
+                inline for (&removed_rows, changes.subs[0..shape.removed]) |*row, feature| row.* = feature_row(feature.piece, feature.square, perspective, king);
+                switch (direction) {
+                    .forward => apply_rows(shape.added, shape.removed, after, before, added_rows, removed_rows),
+                    .backward => apply_rows(shape.removed, shape.added, before, after, removed_rows, added_rows),
+                }
+                storage.states[if (direction == .forward) frame else frame - 1].computed[@backingInt(perspective)] = true;
                 return;
             }
         }

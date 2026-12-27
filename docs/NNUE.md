@@ -141,7 +141,11 @@ that holds this perspective and applies the recorded changes frame by frame on t
 so the frames in between are computed as well and the next evaluation in that subtree starts from
 them. If the walk meets a frame marked for a rebuild first, the perspective is rebuilt for the
 current position from the Finny table instead: the frames in between have nothing to continue
-from, and the pieces of an earlier frame are no longer known. The bottom frame always holds its
+from, and the pieces of an earlier frame are no longer known. The frame just below is then computed
+from the current one by taking its move back. Without that every sibling of the position was
+rebuilt again: 1.01M of the 1.74M rebuilds of a `bench` run were for a king move further up the
+line, and 0.15M are left. They were cheap ones, 2 to 4 rows each, so the gain is small: -0.3% time
+per node (se 0.2) on a Neoverse N1. The bottom frame always holds its
 accumulators or is marked for a rebuild, which ends the walk. A piece changed outside a move
 (`add_piece` on a position being set up) marks the current frame for a rebuild of both
 perspectives. When the stack is full, the current frame is computed and moved to the bottom. An
