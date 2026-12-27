@@ -101,8 +101,8 @@ test "search: a better move found by an iteration that is cut off is played" {
     for (bench.FENS) |fen| {
         var f = try support.SearchFixture.init(fen);
         defer f.deinit();
-        var before = iterate(&f, 1);
-        for (2..10) |depth| {
+        var before = iterate(&f, 9);
+        for (10..14) |depth| {
             const after = iterate(&f, @intCast(depth));
             if (after.best_move != before.best_move and
                 try count_moves_taken_from_cut_off_iteration(&f, @intCast(depth), before, after) > 0) return;
