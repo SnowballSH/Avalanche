@@ -251,6 +251,13 @@ test "eval swing: a quiet move gains history if the evaluation rose for its side
     s.eval_history[0] = -hce.MateScore;
     s.credit_eval_swing(.White, -300);
     try expectEqual(punished, entry.*);
+
+    s.eval_history[0] = 20;
+    const capture = types.Move.new_from_to_flag(.e2, .e4, .CAPTURE);
+    const as_capture = search.quiet_history_entry(&s.history[0], target_attacked, capture);
+    s.move_history[0] = capture;
+    s.credit_eval_swing(.White, -300);
+    try expectEqual(punished, as_capture.*);
 }
 
 test "hindsight: a reduced search is deepened if the move was no loss, shortened if it was, and only once" {
@@ -261,17 +268,18 @@ test "hindsight: a reduced search is deepened if the move was no loss, shortened
     s.ply = 1;
     s.eval_history[0] = 20;
 
-    const cases = [_]struct { reduction: i32, eval: i32, in_check: bool = false, depth: usize }{
+    const cases = [_]struct { reduction: i32, eval: i32, in_check: bool = false, from: usize = 5, depth: usize }{
         .{ .reduction = 0, .eval = -300, .depth = 5 },
         .{ .reduction = 3, .eval = -20, .depth = 6 },
         .{ .reduction = 2, .eval = -20, .depth = 5 },
         .{ .reduction = 2, .eval = 300, .depth = 4 },
         .{ .reduction = 3, .eval = 0, .depth = 5 },
         .{ .reduction = 3, .eval = 300, .in_check = true, .depth = 5 },
+        .{ .reduction = 2, .eval = 300, .from = 1, .depth = 1 },
     };
     for (cases) |case| {
         s.reduction_history[1] = case.reduction;
-        try expectEqual(case.depth, s.depth_in_hindsight(5, case.eval, case.in_check));
+        try expectEqual(case.depth, s.depth_in_hindsight(case.from, case.eval, case.in_check));
         try expectEqual(@as(i32, 0), s.reduction_history[1]);
     }
 }
