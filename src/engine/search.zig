@@ -1437,6 +1437,7 @@ pub const Searcher = struct {
         depth = self.depth_in_hindsight(depth, static_eval, in_check);
 
         const improving = !in_check and self.ply >= 2 and static_eval > self.eval_history[self.ply - 2];
+        const tt_was_pv = tthit and entry.?.was_pv != 0;
 
         const has_non_pawns = pos.has_non_pawns_color(color);
 
@@ -1455,7 +1456,7 @@ pub const Searcher = struct {
         if (!in_check and !on_pv and self.exclude_move[self.ply].to_u16() == 0) {
             const eval: i32 = if (tthit and bounds_eval(entry.?.flag, tt_eval, static_eval)) tt_eval else static_eval;
 
-            if (@as(i32, @intCast(@abs(beta))) < hce.MateScore - hce.MaxMate and depth <= parameters.RFPDepth) {
+            if (@as(i32, @intCast(@abs(beta))) < hce.MateScore - hce.MaxMate and depth <= parameters.RFPDepth and !tt_was_pv) {
                 var n = @as(i32, @intCast(depth)) * parameters.RFPMultiplier;
                 if (improving) {
                     n -= parameters.RFPImprovingDeduction;
@@ -1951,7 +1952,7 @@ pub const Searcher = struct {
                 .bestmove = if (best_move.to_u16() != 0) best_move else hashmove,
                 .flag = tt_flag,
                 .depth = @as(u8, @intCast(@min(depth, 255))),
-                .was_pv = if (on_pv) @as(u1, 1) else @as(u1, 0),
+                .was_pv = @intFromBool(on_pv or tt_was_pv),
                 .key = @as(u32, @truncate(pos.hash)),
                 .age = self.ttable.age,
             });

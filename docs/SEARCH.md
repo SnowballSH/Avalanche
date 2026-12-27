@@ -383,6 +383,17 @@
   experiment in "Testing many changes at once"; `bench` searches 12% more
   nodes, ten other positions 19% fewer to the same depth.
 
+## Small rules played as a sum
+
+- None of these is certain alone. Each had +2.6 to +3.9 Elo in three rounds of the
+  experiment (standard error 1.7), but they were the best of about a hundred
+  ideas, which flatters them. Together with the ply limit of the singular
+  extensions they gave +8.0 (95% interval 0.0 to +15.9) in 2,400 games at 20,000
+  nodes a move against the engine without the six.
+- Reverse futility pruning leaves out a node that the table knows as a PV node.
+  The mark (`was_pv`) is kept when the position is stored again from another
+  node type.
+
 ## Move picking
 
 `movepick.zig` hands the moves of a node to the search one at a time. The

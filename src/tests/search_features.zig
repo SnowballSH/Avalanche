@@ -554,3 +554,24 @@ test "search: moves are not pruned while every move searched so far is mated" {
         }
     }
 }
+
+fn nodes_far_above_beta(was_pv: u1) !u64 {
+    var f = try support.SearchFixture.init("rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    defer f.deinit();
+    const s = f.searcher;
+    _ = f.run(1);
+    var entry = s.ttable.get(f.pos.hash).?;
+    entry.flag = .Upper;
+    entry.depth = 0;
+    entry.was_pv = was_pv;
+    s.ttable.set(f.pos.hash, entry);
+    const before = s.total_nodes();
+    try expect(negamax_below_the_root(&f, .NonPV, 3, 0, 1) >= 1);
+    if (was_pv == 1) try expectEqual(was_pv, s.ttable.get(f.pos.hash).?.was_pv);
+    return s.total_nodes() - before;
+}
+
+test "reverse futility: a node far above beta returns at once, unless the table knows it as a PV node" {
+    try expectEqual(@as(u64, 1), try nodes_far_above_beta(0));
+    try expect(try nodes_far_above_beta(1) > 1);
+}
