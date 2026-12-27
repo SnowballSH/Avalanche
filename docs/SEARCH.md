@@ -216,6 +216,9 @@ counts do not move.
   can have more (`knQQQQQQ/pp5Q/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/KQQQQQQQ w - - 0 1` has
   259), so `append` drops what does not fit: such a position is searched on
   its first 256 moves.
+- The search declares its lists `undefined` and sets the length to 0. The
+  initializer `.{}` compiles to a clearing of all 520 bytes, although the
+  moves have no default value, and a node has up to four lists.
 
 ### The order
 

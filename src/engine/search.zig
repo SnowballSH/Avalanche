@@ -1427,7 +1427,8 @@ pub const Searcher = struct {
                 if (!(tthit and entry.?.depth >= depth -| parameters.ProbCutTTDepthMargin and
                     tt_eval < probcut_beta))
                 {
-                    var pc_movelist: types.MoveList = .{};
+                    var pc_movelist: types.MoveList = undefined;
+                    pc_movelist.len = 0;
                     pos.generate_q_moves(color, &pc_movelist);
 
                     for (pc_movelist.items()) |move| {
@@ -1482,14 +1483,17 @@ pub const Searcher = struct {
             }
         }
 
-        var movelist: types.MoveList = .{};
+        var movelist: types.MoveList = undefined;
+        movelist.len = 0;
         pos.generate_legal_moves(color, &movelist);
         if (is_root and (self.root_restricted or self.root_excluded_count > 0)) {
             self.filter_root_moves(&movelist);
         }
 
-        var quiet_moves: types.MoveList = .{};
-        var capture_moves: types.MoveList = .{};
+        var quiet_moves: types.MoveList = undefined;
+        quiet_moves.len = 0;
+        var capture_moves: types.MoveList = undefined;
+        capture_moves.len = 0;
 
         self.killer[self.ply + 1][0] = types.Move.empty();
         self.killer[self.ply + 1][1] = types.Move.empty();
@@ -1865,7 +1869,8 @@ pub const Searcher = struct {
 
         self.record_node();
 
-        var movelist: types.MoveList = .{};
+        var movelist: types.MoveList = undefined;
+        movelist.len = 0;
         if (contempt != 0) {
             if (in_check) {
                 pos.generate_legal_moves(color, &movelist);
