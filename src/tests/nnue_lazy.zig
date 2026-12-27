@@ -19,7 +19,7 @@ const FENS = [_][]const u8{
 
 fn frame_is_computed(pos: *const position.Position) bool {
     const evaluator = &pos.evaluator.nnue_evaluator;
-    const computed = evaluator.storage.?.states[evaluator.depth].computed;
+    const computed = evaluator.storage.?.stack.states[evaluator.depth].computed;
     return computed[0] and computed[1];
 }
 
@@ -126,6 +126,7 @@ test "lazy accumulators: a replayed line stays a record until it is needed, then
 }
 
 test "lazy accumulators: a rebuild below a king move leaves the accumulators of the parent" {
+    if (comptime nnue.weights.NUM_INPUT_BUCKETS == 1) return error.SkipZigTest;
     support.init_tables();
     const pos = try support.new_position();
     defer support.destroy_position(pos);

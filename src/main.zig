@@ -18,7 +18,7 @@ const netscale = @import("engine/netscale.zig");
 const USAGE =
     \\Usage: Avalanche                       UCI on standard input
     \\       Avalanche "<UCI command>" ...   every argument is run as one UCI command line, then UCI on standard input
-    \\       Avalanche <tool> [arguments]    bench, datagen, tbfilter, netscale, nnue-parity, nnue-random or nnue-speed
+    \\       Avalanche <tool> [arguments]    bench, datagen, tbfilter, netscale, nnue-parity, nnue-random, nnue-reorder or nnue-speed
     \\
 ;
 

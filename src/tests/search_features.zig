@@ -301,8 +301,12 @@ test "reset_heuristics: ageing halves the histories towards zero, keeps the corr
     s.capture_history[11][63][5] = -5;
     s.pawn_correction[1][last_key] = 33;
     s.nonpawn_correction[1][1][last_key] = -33;
+    @memset(&s.reduction_history, 3);
+    @memset(&s.cutoff_count, 5);
 
     s.reset_heuristics(false);
+    try expect(std.mem.allEqual(i32, &s.reduction_history, 0));
+    try expect(std.mem.allEqual(u8, &s.cutoff_count, 0));
     try expectEqual(types.Move.empty().to_u16(), s.killer[last_ply][0].to_u16());
     try expectEqual(types.Move.empty().to_u16(), s.killer[last_ply][1].to_u16());
     try expectEqual(types.Move.empty().to_u16(), s.pv[last_ply][search.MAX_PLY - 1].to_u16());

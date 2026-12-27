@@ -256,11 +256,16 @@ const FrameState = struct {
     }
 };
 
-pub const Storage = struct {
+const FrameStack = struct {
     frames: [STACK_CAP]Accumulator,
     states: [STACK_CAP]FrameState,
-    cache: EvalCache,
     network_generation: u32,
+};
+
+/// Two structs, because the compiler orders the fields of one as it likes: what every position writes has to stay together.
+pub const Storage = struct {
+    stack: FrameStack,
+    cache: EvalCache,
 };
 
 const MOVE_SHAPES = [_]struct { added: usize, removed: usize }{
@@ -270,8 +275,8 @@ const MOVE_SHAPES = [_]struct { added: usize, removed: usize }{
 };
 
 comptime {
-    if (@offsetOf(Storage, "cache") > large_memory.HUGE_PAGE_SIZE) {
-        @compileError("the accumulator frames and their records must fit one huge page: lower STACK_CAP");
+    if (@offsetOf(Storage, "stack") != 0 or @sizeOf(FrameStack) > large_memory.HUGE_PAGE_SIZE) {
+        @compileError("the accumulator frames and their records must fit the first huge page of the storage: lower STACK_CAP");
     }
 }
 
@@ -291,7 +296,7 @@ pub const NNUE = struct {
     pub fn allocate_storage(self: *NNUE) void {
         const storage = large_memory.create(Storage, "evaluator") catch platform.fatal("out of memory: evaluator", .{});
         // The new block is zeroed, which is a cleared cache.
-        storage.network_generation = weights.generation;
+        storage.stack.network_generation = weights.generation;
         self.adopt_storage(storage);
     }
 
@@ -304,25 +309,25 @@ pub const NNUE = struct {
         self.storage = storage;
         self.depth = 0;
         if (storage) |s| {
-            s.states[0] = .stale;
+            s.stack.states[0] = .stale;
             self.follow_network();
         }
     }
 
     fn follow_network(self: *NNUE) void {
         const storage = self.storage.?;
-        if (storage.network_generation == weights.generation) return;
-        storage.network_generation = weights.generation;
+        if (storage.stack.network_generation == weights.generation) return;
+        storage.stack.network_generation = weights.generation;
         storage.cache.clear();
         self.finny_ready = false;
     }
 
     inline fn current(self: *const NNUE) *Accumulator {
-        return &self.storage.?.frames[self.depth];
+        return &self.storage.?.stack.frames[self.depth];
     }
 
     inline fn frame_state(self: *const NNUE) *FrameState {
-        return &self.storage.?.states[self.depth];
+        return &self.storage.?.stack.states[self.depth];
     }
 
     pub fn accumulator(self: *NNUE, pos: *const position.Position) *const Accumulator {
@@ -356,8 +361,8 @@ pub const NNUE = struct {
     fn rebase(self: *NNUE, pos: *const position.Position) void {
         self.materialize(pos);
         const storage = self.storage.?;
-        storage.frames[0] = storage.frames[self.depth];
-        storage.states[0] = .fresh;
+        storage.stack.frames[0] = storage.stack.frames[self.depth];
+        storage.stack.states[0] = .fresh;
         self.depth = 0;
     }
 
@@ -407,7 +412,7 @@ pub const NNUE = struct {
 
     fn materialize_perspective(self: *NNUE, pos: *const position.Position, comptime perspective: types.Color) void {
         const p = @backingInt(perspective);
-        const states = &self.storage.?.states;
+        const states = &self.storage.?.stack.states;
         var base: usize = self.depth;
         // Frame 0 is always computed or marked for a rebuild, which ends the walk down.
         while (!states[base].computed[p]) : (base -= 1) {
@@ -427,9 +432,9 @@ pub const NNUE = struct {
     /// Computes `frame` from the one below it, or backward, by taking the move of `frame` back, the one below from `frame`.
     fn apply_frame(self: *NNUE, comptime direction: enum { forward, backward }, frame: usize, comptime perspective: types.Color, king: KingBucketState) void {
         const storage = self.storage.?;
-        const changes = &storage.states[frame];
-        const before = storage.frames[frame - 1].perspective(perspective);
-        const after = storage.frames[frame].perspective(perspective);
+        const changes = &storage.stack.states[frame];
+        const before = storage.stack.frames[frame - 1].perspective(perspective);
+        const after = storage.stack.frames[frame].perspective(perspective);
         inline for (MOVE_SHAPES) |shape| {
             if (changes.add_count == shape.added and changes.sub_count == shape.removed) {
                 var added_rows: [shape.added]usize = undefined;
@@ -440,7 +445,7 @@ pub const NNUE = struct {
                     .forward => apply_rows(shape.added, shape.removed, after, before, added_rows, removed_rows),
                     .backward => apply_rows(shape.removed, shape.added, before, after, removed_rows, added_rows),
                 }
-                storage.states[if (direction == .forward) frame else frame - 1].computed[@backingInt(perspective)] = true;
+                storage.stack.states[if (direction == .forward) frame else frame - 1].computed[@backingInt(perspective)] = true;
                 return;
             }
         }

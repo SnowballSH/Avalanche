@@ -650,7 +650,8 @@ the measurement that decided it:
   78.0, and exchanging outputs between blocks for as long as it helps (three million tries, 1300
   kept) to 70.7. That is 17% of the L1 products, 7 to 10 ns of an evaluation on the machines
   above, 1 to 1.3% in nodes per second, for a second version of every network file. It belongs
-  in the step that writes a network, not in the engine.
+  in the step that writes a network, not in the engine: `nnue-reorder` does it for a finished
+  file, see "Neuron order" below.
 - **A search step of 16 blocks** (one mask, two table lookups; one `vptestmd` with AVX-512, one
   `bitmask` on wasm after narrowing). The search alone was 4 ns slower on a Zen 4 server CPU at
   256 and at 512 bits (24.4 to 28.2 and 19.8 to 24.2 ns), the same on the M4, and changed nothing

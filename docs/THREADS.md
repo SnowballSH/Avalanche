@@ -13,11 +13,10 @@ waits for them to go idle again, instead of spawning and joining one OS thread
 per move and became the dominant cost at high thread counts.
 
 A worker owns its `Searcher`: the worker thread allocates and initialises it
-after NUMA placement, so its 3.8 MiB of tables are first touched, and
-therefore physically allocated, on the node the thread runs on. The same holds
-for the evaluator's block of its root position, up to 10 MiB. The largest
-of them, the 1.1 MiB continuation history, is on a huge page where the OS has
-them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is
+after NUMA placement, so its 11.8 MiB of tables are first touched, and
+therefore physically allocated, on the node the thread runs on. The largest
+of them, the evaluator's 10 MiB block and the 1.1 MiB continuation history, are
+on huge pages where the OS has them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is
 created by the UCI thread, which is not bound, so its tables are not placed.
 `ucinewgame` resets all helpers' heuristics in parallel on their own threads.
 Lowering `Threads` shuts down surplus workers and frees their tables. When the
@@ -156,7 +155,7 @@ with 8, 32 and 64 threads before and at 11.5M, 47.1M and 77.6M after (1.45,
 
 ### Searcher layout
 
-`Searcher` is 484 KB of per-ply stacks and history tables, and Zig is free to
+`Searcher` is 520 KB of per-ply stacks and history tables, and Zig is free to
 order its fields: today by alignment and, within one alignment, in an order
 that changes whenever a field is added or removed. `CrossThreadState` is a
 nested struct, so its five fields stay together whatever the compiler does

@@ -19,7 +19,7 @@ Otherwise a line whose first word is not one of these commands is ignored.
 
 Without arguments the engine speaks UCI on standard input. A first argument that names a tool runs
 that tool: `bench`; `datagen`, `tbfilter` and `netscale` ([DATAGEN.md](DATAGEN.md)); `nnue-parity`,
-`nnue-random` and `nnue-speed` ([NNUE.md](NNUE.md)).
+`nnue-random`, `nnue-reorder` and `nnue-speed` ([NNUE.md](NNUE.md)).
 
 Any other arguments are UCI command lines, one per argument. They are run in order before standard
 input is read, exactly as if they had been typed first; OpenBench relies on this
