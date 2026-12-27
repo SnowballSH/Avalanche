@@ -337,9 +337,12 @@ pub const EvalMode = enum { scaled, raw };
 /// 1024ths of the network's output that the search sees. See docs/SEARCH.md, "Evaluation scale".
 const EVAL_SCALE: i32 = 860;
 
+const FIFTY_SCALE: i32 = 5;
+
 /// A score of the search in the units of the win-rate model, which was fitted when the scale followed the material on the board.
 pub fn in_win_rate_model_units(pos: *const position.Position, score: i32) i32 {
-    return @divTrunc(score * (700 + @divTrunc(pos.phase_material(), 32)), EVAL_SCALE);
+    const decay = FIFTY_SCALE * @min(pos.history[pos.game_ply].fifty, 100);
+    return @divTrunc(score * (700 + @divTrunc(pos.phase_material(), 32) - decay), EVAL_SCALE - decay);
 }
 
 pub inline fn evaluate_comptime(pos: *position.Position, comptime color: types.Color) i32 {
@@ -405,7 +408,7 @@ pub fn evaluate_mode(pos: *position.Position, comptime color: types.Color, compt
         result = @divTrunc(result, drawish_factor);
     }
 
-    result = @divTrunc(result * (EVAL_SCALE - @as(i32, @intCast(pos.history[pos.game_ply].fifty)) * 5), 1024);
+    result = @divTrunc(result * (EVAL_SCALE - @as(i32, @intCast(pos.history[pos.game_ply].fifty)) * FIFTY_SCALE), 1024);
 
     return result;
 }

@@ -2151,6 +2151,7 @@ const InfoLineCase = struct {
         self.pos.castling = .{};
         self.pos.start_ply = 0;
         self.pos.game_ply = 24;
+        self.pos.history[self.pos.game_ply].fifty = 0;
         @memset(&self.pos.piece_bitboards, 0);
         self.line = .{ .score = score, .depth = 9, .seldepth = 12, .pv_len = 1 };
         self.line.pv[0] = types.Move.new_from_to(.e2, .e4);
@@ -2191,6 +2192,10 @@ test "info line: a score is shown in the units of the win-rate model, a mate and
     }
     pos.set_fen("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 0 1");
     try std.testing.expectEqual(@as(i32, 700), shown_score(pos, 860));
+    pos.set_fen("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 60 90");
+    try std.testing.expectEqual(@as(i32, 400), shown_score(pos, 560));
+    pos.set_fen("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 65535 90");
+    try std.testing.expectEqual(@as(i32, 200), shown_score(pos, 360));
 }
 
 test "info line: the bound follows the score, and follows wdl when wdl is shown, as Stockfish prints them" {

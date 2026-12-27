@@ -127,8 +127,8 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
 - `score cp` is normalized: `cp 100` is the internal score at which the side to move wins half of its
   games at ply 64 under the engine's win-rate model (139 centipawns of the model), as in Stockfish, so
   evaluations stay comparable across networks. A tablebase win or loss is reported as `50000 - plies` to
-  the conversion, with the sign of the result. `UCI_ShowWDL` permille, the `eval` command and the data
-  written by `datagen` use the internal score. The permille are those of the side to move; a mate or
+  the conversion, with the sign of the result. The `eval` command and the data written by `datagen` use
+  the internal score. The `UCI_ShowWDL` permille are those of the side to move; a mate or
   tablebase score is shown as a certain win or loss and does not go through the model.
 
 ## Win-rate model
@@ -138,8 +138,8 @@ in `min(ply, 240) / 64`. The shipped coefficients were fitted on 13,000 games of
 their scores unscaled with the pawn value of the build that played them.
 
 The evaluation scale of those games followed the material on the board, that of the search no longer
-does (docs/SEARCH.md, "Evaluation scale"), so a score is converted with the material of the root before
-it goes through the model or is printed. Scores in PGN files are therefore still in the model's units.
+does (docs/SEARCH.md, "Evaluation scale"), so a score is converted with the material and the fifty-move
+counter of the root before it goes through the model or is printed. Scores in PGN files are therefore still in the model's units.
 Those in `datagen` files are internal: a model fitted on data written since then has to be used
 without the conversion.
 

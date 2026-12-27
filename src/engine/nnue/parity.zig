@@ -254,6 +254,7 @@ const Positions = struct {
         while (raw_lines.next()) |raw| {
             if (parse_line(raw)) |line| try self.lines.append(platform.allocator, line);
         }
+        if (self.lines.items.len == 0) return error.NoPositions;
         return self;
     }
 

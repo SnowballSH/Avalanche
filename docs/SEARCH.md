@@ -285,9 +285,10 @@
   at 20,000 nodes a move, gave +3, +6, +4 and +5 Elo; together +4.7 (standard
   error 1.5).
 - The win-rate model was fitted to scores on the old scale. `print_line`
-  converts the score with the material of the root position
-  (`in_win_rate_model_units`), so `score cp` and `UCI_ShowWDL` keep their
-  meaning. That is exact as long as the line does not take material off.
+  converts the score with the material and the fifty-move counter of the root
+  position (`in_win_rate_model_units`), so `score cp` and `UCI_ShowWDL` keep
+  their meaning. The position that was evaluated can have less material and
+  another counter, so this is close, not exact.
 
 ## Capture history
 
