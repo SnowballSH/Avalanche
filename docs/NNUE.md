@@ -122,6 +122,11 @@ trees, six positions searched for 700,000 nodes with a 16 MiB hash:
 The standard errors are 0.2 to 0.4%. The rows were measured against each other and chained; the
 last figure is a direct comparison. Not timed on x86-64.
 
+`negamax` asks before it decides whether to prune the move, which gives the fetch the time of the
+exchange evaluation: another -1.5% (se 0.25), although some fetches are for moves that are then
+pruned. The same step in `quiescence_search`, and fetching for the hash move before the moves are
+generated, showed nothing (-0.5% and -0.3%, se 0.5) and were left out.
+
 **Lazy updates.** `push` (first thing in `play_move`) opens a frame, `toggle`, `move` and `capture`
 record the piece changes in it, and `commit` closes it; for a king move it compares the bucket and
 mirror side of the king's old and new square and marks that perspective for a rebuild if they

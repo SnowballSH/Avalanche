@@ -1613,6 +1613,8 @@ pub const Searcher = struct {
                 continue;
             }
 
+            self.prefetch_child(pos, move);
+
             if (!is_root and index > 1 and !in_check and !on_pv and has_non_pawns) {
                 const lmr_depth: i32 = @max(@as(i32, @intCast(depth)) - 1 - QuietLMR[@min(depth, 63)][@min(index, 63)], 0);
 
@@ -1700,8 +1702,6 @@ pub const Searcher = struct {
             const new_depth = @as(usize, @intCast(@as(i32, @intCast(depth)) + extension - 1));
 
             const nodes_before = self.shared.nodes;
-
-            self.prefetch_child(pos, move);
 
             const is_winning_capture = is_capture and picker.current_is_winning_capture();
 
