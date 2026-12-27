@@ -121,8 +121,7 @@ fn name_as_hash_move(f: *support.SearchFixture, move: types.Move) void {
 
 fn search_root_until(f: *support.SearchFixture, depth: usize, node_limit: ?u64) void {
     const s = f.searcher;
-    s.root_improved = false;
-    s.previous_best_searched = false;
+    s.withdraw_root_improvement();
     s.time_stop = false;
     s.max_nodes = node_limit;
     switch (f.pos.turn) {
@@ -139,7 +138,7 @@ fn cuts_off_before_the_old_best(f: *support.SearchFixture, depth: usize, first_m
         name_as_hash_move(f, first_move);
         search_root_until(f, depth, s.total_nodes() + budget);
         if (!s.time_stop) return false;
-        if (s.root_improved and !s.previous_best_searched) return true;
+        if (s.root_improved and s.previous_best_score == null) return true;
     }
 }
 
@@ -164,6 +163,34 @@ test "search: a cut-off iteration that has not reached the old best move does no
         return expect(!s.improves_on_the_previous_best());
     }
     return error.NoIterationCutOffBeforeTheOldBestMove;
+}
+
+fn search_root_window(f: *support.SearchFixture, depth: usize, alpha: i32, beta: i32) void {
+    switch (f.pos.turn) {
+        inline else => |color| _ = f.searcher.negamax(f.pos, color, .scaled, depth, alpha, beta, false, .Root, false),
+    }
+}
+
+test "search: a move that a later window of the iteration refutes does not replace the old best move" {
+    const losing_the_queen = "h5h6";
+    var f = try support.SearchFixture.init("rnbqkbnr/pppp1p1p/6p1/4p2Q/4P3/8/PPPP1PPP/RNB1KBNR w KQkq - 0 3");
+    defer f.deinit();
+    const s = f.searcher;
+    _ = f.run(4);
+    s.lines[0].pv[0] = try f.move(losing_the_queen);
+
+    name_as_hash_move(&f, s.lines[0].pv[0]);
+    s.withdraw_root_improvement();
+    search_root_window(&f, 4, -200, -199);
+    try expect(s.improves_on_the_previous_best());
+
+    const matched = s.previous_best_score;
+    s.previous_best_score = s.root_improvement.score + 1;
+    try expect(!s.improves_on_the_previous_best());
+    s.previous_best_score = matched;
+
+    search_root_window(&f, 4, 2000, 2001);
+    try expect(!s.improves_on_the_previous_best());
 }
 
 test "go mate: stops once a short enough mate is proven" {

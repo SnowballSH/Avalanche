@@ -379,7 +379,7 @@ pub const Searcher = struct {
     threatened_history: [MAX_PLY]types.Bitboard = undefined,
     /// Plies by which the search of the node at each ply was reduced, 0 if it is a full search.
     reduction_history: [MAX_PLY + 1]i32 = @splat(0),
-    /// Beta cutoffs at each ply since the node two plies above was entered.
+    /// Beta cutoffs at each ply since the node two plies above began its moves.
     cutoff_count: [MAX_PLY + 3]u8 = @splat(0),
     raw_eval_history: [MAX_PLY]i32 = undefined,
     move_history: [MAX_PLY]types.Move = undefined,
@@ -427,7 +427,8 @@ pub const Searcher = struct {
     line_count: usize = 0,
     root_improvement: RootLine = .{},
     root_improved: bool = false,
-    previous_best_searched: bool = false,
+    /// What the best move of the last iteration scored in this one, null until it has been searched.
+    previous_best_score: ?i32 = null,
     exact_scores_only: bool = false,
     ponder_move: types.Move = types.Move.empty(),
     info_out: ?*std.Io.Writer = null,
@@ -909,12 +910,13 @@ pub const Searcher = struct {
     }
 
     pub fn improves_on_the_previous_best(self: *const Searcher) bool {
-        return self.root_improved and self.previous_best_searched and !self.exact_scores_only;
+        const score_to_match = self.previous_best_score orelse return false;
+        return self.root_improved and self.root_improvement.score >= score_to_match and !self.exact_scores_only;
     }
 
-    fn withdraw_root_improvement(self: *Searcher) void {
+    pub fn withdraw_root_improvement(self: *Searcher) void {
         self.root_improved = false;
-        self.previous_best_searched = false;
+        self.previous_best_score = null;
     }
 
     fn search_root_line(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, tdepth: usize, previous_score: i32) ?i32 {
@@ -1824,8 +1826,9 @@ pub const Searcher = struct {
                 return 0;
             }
 
-            if (is_root and self.line_count > 0 and move.to_u16() == self.lines[0].pv[0].to_u16()) {
-                self.previous_best_searched = true;
+            if (is_root) {
+                if (self.line_count > 0 and move.to_u16() == self.lines[0].pv[0].to_u16()) self.previous_best_score = score;
+                if (self.root_improved and score <= alpha and move.to_u16() == self.root_improvement.pv[0].to_u16()) self.root_improved = false;
             }
 
             if (score > best_score) {

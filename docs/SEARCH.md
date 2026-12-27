@@ -119,17 +119,19 @@
 
 - When a limit ends an iteration, the move that last raised alpha at the root in
   it replaces the best move of the iteration before, provided that move has been
-  searched in the same window or in one below it, so that the new move is known to
-  have come out ahead. It nearly always has been, as the hash move; but with a
-  `Contempt` a draw score at the root is not stored, and the table may still name
-  an older move. Before, everything an unfinished iteration had found was thrown
-  away, and so was an iteration that had just finished when the limit was reached.
+  searched in the iteration too and its last score there is not higher, so that
+  the new move is known to have come out ahead. It nearly always has been, as the
+  hash move; but with a `Contempt` a draw score at the root is not stored, and the
+  table may still name an older move. Before, everything an unfinished iteration
+  had found was thrown away, and so was an iteration that had just finished when
+  the limit was reached.
 - A window that fails low withdraws what an earlier window of the iteration had
-  found, also when the limit is reached in its last nodes.
+  found, also when the limit is reached in its last nodes. So does the new move
+  itself if it fails high, the window is raised, and it no longer raises alpha.
 - The line is reported as a `lowerbound`: root moves not yet searched can only
   raise the score.
-- With `MultiPV` above 1 or limited strength the last finished iteration still
-  decides, because those compare lines of one depth. It does in datagen as well,
+- With `MultiPV` above 1 or limited strength nothing is taken from a line that was
+  cut off, because those compare lines of one depth. It does in datagen as well,
   which records the score: a `lowerbound` is not one (`exact_scores_only`). A
   search cut off in its first iteration still has no line, which datagen relies on.
 - Not measured in games. On 182 positions from fast games, searched with 15,000,
@@ -146,7 +148,9 @@
 - The test that stops when the next iteration would not finish
   (`reserve_next_iteration`) is given the time factor without this multiplier: it
   stops earlier for a larger factor.
-- The two values are those tuned for the old direction. Not measured in games.
+- The two values are those tuned for the old direction. The higher of two
+  multipliers, 135 against 100, made no difference in 4,004 games on a clock that
+  counts nodes (+0.4 Elo, standard error 2.9).
 
 ## Internal iterative reduction
 
@@ -177,7 +181,9 @@
   - The next ply has had more than `LMRCutoffCount` beta cutoffs since the
     node above this one was entered. Every cutoff there is a move at this node
     or at one of its siblings that was refuted, so the next one probably is
-    too.
+    too. The root has no node above it, so its count runs for the whole search.
+    The count is reset after the null move and ProbCut searches of the node
+    above, which therefore start from what an earlier subtree has left.
   - The hash move is a capture and the move is quiet. The best move known wins
     material, and a quiet move seldom does better.
 
@@ -568,7 +574,6 @@ well (four copies) lost 0.8% on the Zen 5 server CPU and was left out.
   http://talkchess.com/forum3/viewtopic.php?f=7&t=74769.
 - The exchange evaluation against a threshold (`see_threshold`), with its treatment of pinned
   attackers, follows Weiss (https://github.com/TerjeKir/weiss).
-- Scaling the final evaluation by the remaining material and the fifty-move counter is an idea
-  from Clover.
+- Scaling the final evaluation by the fifty-move counter is an idea from Clover.
 - The `bench` positions come from Stormphrax, which took them from Alexandria, which took them
   from Bit-Genie.
