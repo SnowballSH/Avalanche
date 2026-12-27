@@ -31,7 +31,7 @@ pub const TunableParams = [_]Tunable{
 
     .{ .name = "RFPDepth", .value = 8, .min_value = 5, .max_value = 12, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "RFPMultiplier", .value = 85, .min_value = 30, .max_value = 130, .c_end = 5, .worth_tuning = true },
-    .{ .name = "RFPImprovingDeduction", .value = 102, .min_value = 20, .max_value = 150, .c_end = 6.5, .worth_tuning = true },
+    .{ .name = "RFPImprovingDeduction", .value = 75, .min_value = 20, .max_value = 150, .c_end = 6.5, .worth_tuning = true },
 
     .{ .name = "NMPDepth", .value = 3, .min_value = 2, .max_value = 6, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "NMPBase", .value = 4, .min_value = 2, .max_value = 6, .c_end = 0.5, .worth_tuning = false },
@@ -97,8 +97,8 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "HistoryBonusMultiplier", .value = 404, .min_value = 160, .max_value = 700, .c_end = 27, .worth_tuning = true },
     .{ .name = "HistoryBonusOffset", .value = 329, .min_value = 0, .max_value = 768, .c_end = 38, .worth_tuning = true },
     .{ .name = "HistoryBonusMax", .value = 1997, .min_value = 768, .max_value = 3072, .c_end = 115, .worth_tuning = true },
-    .{ .name = "EvalSwingMultiplier", .value = 8, .min_value = 0, .max_value = 24, .c_end = 1, .worth_tuning = true },
-    .{ .name = "EvalSwingOffset", .value = 300, .min_value = 0, .max_value = 1000, .c_end = 50, .worth_tuning = true },
+    .{ .name = "EvalSwingMultiplier", .value = 11, .min_value = 0, .max_value = 24, .c_end = 1, .worth_tuning = true },
+    .{ .name = "EvalSwingOffset", .value = 170, .min_value = 0, .max_value = 1000, .c_end = 50, .worth_tuning = true },
     .{ .name = "EvalSwingMax", .value = 1200, .min_value = 200, .max_value = 3072, .c_end = 100, .worth_tuning = true },
     .{ .name = "HistoryGravityMax", .value = 15649, .min_value = 8192, .max_value = 29000, .c_end = 1200, .worth_tuning = true },
 

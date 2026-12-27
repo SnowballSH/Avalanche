@@ -506,6 +506,11 @@ Tried and left out:
   games of the three together gave +36 (95% interval +25 to +47). It did not
   hold for the next step, four further changes and 25 numbers that each
   looked good: together they gave -1 (-11 to +10) on top of the three.
+- So the next round asked about groups of those changes, on top of the three.
+  Three of 15 groups had gained (no extension of checks, a smaller
+  `RFPImprovingDeduction`, evaluation swings that count more), two had lost
+  about as much (reductions, singular extensions with internal iterative
+  reduction). The three alone gave +17.0 (+9.4 to +24.5) in 2,400 games.
 - 2,230 games at 20,000 nodes a move gave 48 effects with a standard error of
   4.2 Elo each. 8,000 nodes had been too few: the engine reaches depth 7 with
   them, where singular extensions hardly start.
