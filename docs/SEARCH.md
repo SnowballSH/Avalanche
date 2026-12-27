@@ -151,6 +151,25 @@
 - The three tables share one bonus and gravity rule, so the sum that the
   divisor applies to spans about three times the range of one.
 
+- Two more terms, each one ply:
+  - The next ply has had more than `LMRCutoffCount` beta cutoffs since the
+    node above this one was entered. Every cutoff there is a move at this node
+    or at one of its siblings that was refuted, so the next one probably is
+    too.
+  - The hash move is a capture and the move is quiet. The best move known wins
+    material, and a quiet move seldom does better.
+
+## Depth in hindsight
+
+- A late move is searched at a reduced depth on the assumption that it is bad.
+  When the child has its static evaluation, `depth_in_hindsight` compares it
+  with the one before the move. After a reduction of three plies or more, a
+  move that cost its side nothing gets a ply back; after one of two plies or
+  more, a move that cost it more than `HindsightMargin` loses another.
+- The reduction is handed down in `reduction_history` and cleared as it is
+  read, so the null move, ProbCut and singular searches that the child starts
+  at its own ply do not see it.
+
 ## Quiet history
 
 - The main history of quiet moves is indexed by the side to move, the origin
@@ -163,6 +182,16 @@
 - The table holds `i16` entries (64 KiB) where it held `i32` ones (32 KiB
   without the two bits).
 - 1,500 games at 8,000 nodes a move: +7.4 Elo (95% interval -3.3 to +18.1).
+- The opponent's last quiet move is also judged by the static evaluation
+  (`credit_eval_swing`): what the evaluation gained or lost for its side,
+  times `EvalSwingMultiplier`, is added to its history at once, whatever the
+  search of the node finds. `EvalSwingOffset` is there because the average
+  move played in the search costs its side something, about 80 centipawns in
+  `bench`. Moves out of check, captures, promotions and null moves are left
+  out.
+- The two terms and the depth in hindsight of the sections above and this one
+  were measured together: 1,100 games at 8,000 nodes a move, +22.8 Elo
+  (+10.1 to +35.5).
 
 ## Continuation history
 

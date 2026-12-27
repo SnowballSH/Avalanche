@@ -225,6 +225,57 @@ test "helpers: a helper's job leaves is_searching to the UCI thread and the main
     try expect(helper.shared.is_searching);
 }
 
+test "eval swing: a quiet move gains history if the evaluation rose for its side and loses it if it fell" {
+    var f = try support.SearchFixture.init(types.DEFAULT_FEN);
+    defer f.deinit();
+    const s = f.searcher;
+    s.reset_heuristics(true);
+
+    const move = try f.move("e2e4");
+    const target_attacked = types.SquareIndexBB[move.to];
+    s.ply = 1;
+    s.move_history[0] = move;
+    s.eval_history[0] = 20;
+    s.threatened_history[0] = target_attacked;
+    const entry = search.quiet_history_entry(&s.history[0], target_attacked, move);
+    const other = search.quiet_history_entry(&s.history[0], 0, move);
+
+    s.credit_eval_swing(.White, -300);
+    try expect(entry.* > 0);
+    entry.* = 0;
+    s.credit_eval_swing(.White, 300);
+    try expect(entry.* < 0);
+    try expectEqual(@as(i16, 0), other.*);
+
+    const punished = entry.*;
+    s.eval_history[0] = -hce.MateScore;
+    s.credit_eval_swing(.White, -300);
+    try expectEqual(punished, entry.*);
+}
+
+test "hindsight: a reduced search is deepened if the move was no loss, shortened if it was, and only once" {
+    var f = try support.SearchFixture.init(types.DEFAULT_FEN);
+    defer f.deinit();
+    const s = f.searcher;
+    s.reset_heuristics(true);
+    s.ply = 1;
+    s.eval_history[0] = 20;
+
+    const cases = [_]struct { reduction: i32, eval: i32, in_check: bool = false, depth: usize }{
+        .{ .reduction = 0, .eval = -300, .depth = 5 },
+        .{ .reduction = 3, .eval = -20, .depth = 6 },
+        .{ .reduction = 2, .eval = -20, .depth = 5 },
+        .{ .reduction = 2, .eval = 300, .depth = 4 },
+        .{ .reduction = 3, .eval = 0, .depth = 5 },
+        .{ .reduction = 3, .eval = 300, .in_check = true, .depth = 5 },
+    };
+    for (cases) |case| {
+        s.reduction_history[1] = case.reduction;
+        try expectEqual(case.depth, s.depth_in_hindsight(5, case.eval, case.in_check));
+        try expectEqual(@as(i32, 0), s.reduction_history[1]);
+    }
+}
+
 test "reset_heuristics: ageing halves the histories towards zero, keeps the corrections and clears every per-ply row" {
     var f = try support.SearchFixture.init(types.DEFAULT_FEN);
     defer f.deinit();

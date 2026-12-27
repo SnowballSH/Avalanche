@@ -345,6 +345,12 @@ pub const Searcher = struct {
 
     hash_history: KeyHistory = undefined,
     eval_history: [MAX_PLY]i32 = undefined,
+    /// `Position.threatened` at the node of each ply.
+    threatened_history: [MAX_PLY]types.Bitboard = undefined,
+    /// Plies by which the search of the node at each ply was reduced, 0 if it is a full search.
+    reduction_history: [MAX_PLY + 1]i32 = @splat(0),
+    /// Beta cutoffs at each ply since the node two plies above was entered.
+    cutoff_count: [MAX_PLY + 3]u8 = @splat(0),
     raw_eval_history: [MAX_PLY]i32 = undefined,
     move_history: [MAX_PLY]types.Move = undefined,
     moved_piece_history: [MAX_PLY]types.Piece = undefined,
@@ -455,6 +461,34 @@ pub const Searcher = struct {
         return quiet_history_entry(&self.history[@backingInt(color)], threatened, move);
     }
 
+    /// The opponent's quiet move is judged by what it did to the static evaluation, whatever the search of this node finds.
+    pub fn credit_eval_swing(self: *Searcher, mover: types.Color, static_eval: i32) void {
+        const move_ply = self.ply - 1;
+        const move = self.move_history[move_ply];
+        const eval_before = self.eval_history[move_ply];
+        const was_in_check = eval_before <= -hce.MateScore + MAX_PLY;
+        if (move.to_u16() == 0 or move.is_capture() or move.is_promotion() or was_in_check) return;
+
+        const mover_loss = static_eval + eval_before;
+        const bonus = std.math.clamp(parameters.EvalSwingOffset - parameters.EvalSwingMultiplier * mover_loss, -parameters.EvalSwingMax, parameters.EvalSwingMax);
+        const entry = self.quiet_history(mover, self.threatened_history[move_ply], move);
+        const gravity = @divTrunc(@as(i32, entry.*) * @as(i32, @intCast(@abs(bonus))), parameters.HistoryGravityMax);
+        entry.* += @intCast(bonus - gravity);
+    }
+
+    /// A late move was searched at reduced depth on the assumption that it is bad for its side. The static evaluation
+    /// after it, compared with the one before, says whether that was right.
+    pub fn depth_in_hindsight(self: *Searcher, depth: usize, static_eval: i32, in_check: bool) usize {
+        const reduction = self.reduction_history[self.ply];
+        // The searches a node starts at its own ply are not the reduced one.
+        self.reduction_history[self.ply] = 0;
+        if (in_check or reduction < 2) return depth;
+        const mover_loss = static_eval + self.eval_history[self.ply - 1];
+        if (reduction >= 3 and mover_loss <= 0) return depth + 1;
+        if (depth >= 2 and mover_loss > parameters.HindsightMargin) return depth - 1;
+        return depth;
+    }
+
     pub inline fn capture_history_entry(self: *Searcher, pos: *const position.Position, move: types.Move) *i16 {
         const victim = pos.mailbox[move.to];
         const victim_type = if (victim == types.Piece.NO_PIECE) types.PieceType.Pawn else victim.piece_type();
@@ -495,6 +529,8 @@ pub const Searcher = struct {
         @memset(&self.moved_piece_history, types.Piece.NO_PIECE);
         @memset(&self.eval_history, 0);
         @memset(&self.raw_eval_history, 0);
+        @memset(&self.reduction_history, 0);
+        @memset(&self.cutoff_count, 0);
 
         zero_or_halve(i16, &self.history, total_reset);
         zero_or_halve(i16, self.continuation, total_reset);
@@ -1348,9 +1384,15 @@ pub const Searcher = struct {
         self.eval_history[self.ply] = static_eval;
         self.raw_eval_history[self.ply] = raw_eval;
 
+        depth = self.depth_in_hindsight(depth, static_eval, in_check);
+
         const improving = !in_check and self.ply >= 2 and static_eval > self.eval_history[self.ply - 2];
 
         const has_non_pawns = pos.has_non_pawns_color(color);
+
+        if (!in_check and !is_null_or_singular and self.ply >= 1) {
+            self.credit_eval_swing(opp_color, static_eval);
+        }
 
         const last_move = if (self.ply > 0) self.move_history[self.ply - 1] else types.Move.empty();
         const last_last_last_move = if (self.ply > 2) self.move_history[self.ply - 3] else types.Move.empty();
@@ -1500,6 +1542,7 @@ pub const Searcher = struct {
         movelist.len = 0;
         pos.generate_legal_moves(color, &movelist);
         const threatened = pos.threatened;
+        self.threatened_history[self.ply] = threatened;
         if (is_root and (self.root_restricted or self.root_excluded_count > 0)) {
             self.filter_root_moves(&movelist);
         }
@@ -1510,6 +1553,7 @@ pub const Searcher = struct {
         capture_moves.len = 0;
 
         self.killer[self.ply + 1][0] = types.Move.empty();
+        self.cutoff_count[self.ply + 2] = 0;
         self.killer[self.ply + 1][1] = types.Move.empty();
 
         if (movelist.len == 0) {
@@ -1682,6 +1726,14 @@ pub const Searcher = struct {
                         reduction -= parameters.LMRTTDepth;
                     }
 
+                    if (self.cutoff_count[self.ply] > parameters.LMRCutoffCount) {
+                        reduction += 1;
+                    }
+
+                    if (!is_capture and hashmove.is_capture()) {
+                        reduction += parameters.LMRHashCapture;
+                    }
+
                     if (pos.in_check(opp_color)) {
                         reduction -= parameters.LMRCheck;
                     }
@@ -1695,7 +1747,9 @@ pub const Searcher = struct {
 
                     const rd: usize = @as(usize, @intCast(std.math.clamp(@as(i32, @intCast(new_depth)) - reduction, 1, new_depth + 1)));
 
+                    self.reduction_history[self.ply] = @as(i32, @intCast(new_depth)) - @as(i32, @intCast(rd));
                     score = -self.negamax(pos, opp_color, mode, rd, -alpha - 1, -alpha, false, NodeType.NonPV, true);
+                    self.reduction_history[self.ply] = 0;
 
                     do_full_search = score > alpha and rd < new_depth;
                 }
@@ -1754,6 +1808,7 @@ pub const Searcher = struct {
                     }
 
                     if (alpha >= beta) {
+                        self.cutoff_count[self.ply] +|= 1;
                         break;
                     }
                 }

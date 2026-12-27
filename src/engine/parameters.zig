@@ -89,11 +89,17 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "LMRNonPV", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "LMRTTDepth", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "LMRCheck", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "LMRCutoffCount", .value = 2, .min_value = 0, .max_value = 6, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "LMRHashCapture", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "HindsightMargin", .value = 150, .min_value = 40, .max_value = 400, .c_end = 15, .worth_tuning = true },
     .{ .name = "LMRHistoryDivisor", .value = 8020, .min_value = 3072, .max_value = 16384, .c_end = 460, .worth_tuning = true },
 
     .{ .name = "HistoryBonusMultiplier", .value = 404, .min_value = 160, .max_value = 700, .c_end = 27, .worth_tuning = true },
     .{ .name = "HistoryBonusOffset", .value = 329, .min_value = 0, .max_value = 768, .c_end = 38, .worth_tuning = true },
     .{ .name = "HistoryBonusMax", .value = 1997, .min_value = 768, .max_value = 3072, .c_end = 115, .worth_tuning = true },
+    .{ .name = "EvalSwingMultiplier", .value = 8, .min_value = 0, .max_value = 24, .c_end = 1, .worth_tuning = true },
+    .{ .name = "EvalSwingOffset", .value = 300, .min_value = 0, .max_value = 1000, .c_end = 50, .worth_tuning = true },
+    .{ .name = "EvalSwingMax", .value = 1200, .min_value = 200, .max_value = 3072, .c_end = 100, .worth_tuning = true },
     .{ .name = "HistoryGravityMax", .value = 15649, .min_value = 8192, .max_value = 29000, .c_end = 1200, .worth_tuning = true },
 
     .{ .name = "MovepickSEEMargin", .value = 91, .min_value = 0, .max_value = 220, .c_end = 11, .worth_tuning = true },
@@ -192,11 +198,17 @@ pub var LMRImproving: i32 = int_default("LMRImproving");
 pub var LMRNonPV: i32 = int_default("LMRNonPV");
 pub var LMRTTDepth: i32 = int_default("LMRTTDepth");
 pub var LMRCheck: i32 = int_default("LMRCheck");
+pub var LMRCutoffCount: i32 = int_default("LMRCutoffCount");
+pub var LMRHashCapture: i32 = int_default("LMRHashCapture");
+pub var HindsightMargin: i32 = int_default("HindsightMargin");
 pub var LMRHistoryDivisor: i32 = int_default("LMRHistoryDivisor");
 
 pub var HistoryBonusMultiplier: i32 = int_default("HistoryBonusMultiplier");
 pub var HistoryBonusOffset: i32 = int_default("HistoryBonusOffset");
 pub var HistoryBonusMax: i32 = int_default("HistoryBonusMax");
+pub var EvalSwingMultiplier: i32 = int_default("EvalSwingMultiplier");
+pub var EvalSwingOffset: i32 = int_default("EvalSwingOffset");
+pub var EvalSwingMax: i32 = int_default("EvalSwingMax");
 pub var HistoryGravityMax: i32 = int_default("HistoryGravityMax");
 
 pub var MovepickSEEMargin: i32 = int_default("MovepickSEEMargin");
