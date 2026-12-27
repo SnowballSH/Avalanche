@@ -125,7 +125,7 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
   (`depth seldepth multipv score [wdl] [lowerbound|upperbound] nodes nps hashfull tbhits time pv`),
   which some GUIs require to record PVs.
 - `score cp` is normalized: `cp 100` is the internal score at which the side to move wins half of its
-  games at ply 64 under the engine's win-rate model (139 internal centipawns), as in Stockfish, so
+  games at ply 64 under the engine's win-rate model (139 centipawns of the model), as in Stockfish, so
   evaluations stay comparable across networks. A tablebase win or loss is reported as `50000 - plies` to
   the conversion, with the sign of the result. `UCI_ShowWDL` permille, the `eval` command and the data
   written by `datagen` use the internal score. The permille are those of the side to move; a mate or
@@ -136,6 +136,12 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
 The model (`src/engine/wdl.zig`) is a logistic in the score whose midpoint `a` and width `b` are cubics
 in `min(ply, 240) / 64`. The shipped coefficients were fitted on 13,000 games of the engine at 40+0.4,
 their scores unscaled with the pawn value of the build that played them.
+
+The evaluation scale of those games followed the material on the board, that of the search no longer
+does (docs/SEARCH.md, "Evaluation scale"), so a score is converted with the material of the root before
+it goes through the model or is printed. Scores in PGN files are therefore still in the model's units.
+Those in `datagen` files are internal: a model fitted on data written since then has to be used
+without the conversion.
 
 To refit it for a new network, run `python3 scripts/fit_wdl.py --data '<its training data>/*.viribin'`
 on held-out self-play chunks, or `--format pgn --score-scale <PAWN_VALUE of the build that played the

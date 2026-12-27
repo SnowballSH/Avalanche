@@ -140,8 +140,13 @@ pub fn uci_centipawns(score: i32) i32 {
     return if (score > 0) TB_UCI_SCORE - plies_to_win else plies_to_win - TB_UCI_SCORE;
 }
 
+fn shown_score(pos: *const position.Position, score: i32) i32 {
+    if (is_tablebase_or_mate(score)) return score;
+    return std.math.clamp(hce.in_win_rate_model_units(pos, score), 1 - TB_SCORE_FLOOR, TB_SCORE_FLOOR - 1);
+}
+
 fn print_line(w: *std.Io.Writer, pos: *const position.Position, line: *const RootLine, multipv: usize, bound: ScoreBound, stats: InfoStats) void {
-    const score = line.score;
+    const score = shown_score(pos, line.score);
     w.print("info depth {} seldepth {} multipv {} score ", .{ line.depth, line.seldepth, multipv }) catch {};
     if (hce.is_near_mate(score)) {
         w.print("mate {}", .{mate_distance(score) * @as(i32, if (score > 0) 1 else -1)}) catch {};
@@ -2139,6 +2144,7 @@ const InfoLineCase = struct {
         self.pos.castling = .{};
         self.pos.start_ply = 0;
         self.pos.game_ply = 24;
+        @memset(&self.pos.piece_bitboards, 0);
         self.line = .{ .score = score, .depth = 9, .seldepth = 12, .pv_len = 1 };
         self.line.pv[0] = types.Move.new_from_to(.e2, .e4);
     }
@@ -2149,6 +2155,25 @@ const InfoLineCase = struct {
         return w.buffered();
     }
 };
+
+/// 42 without pieces on the board, in the units of the win-rate model: 42 * 700 / 860.
+const BARE_KINGS_42 = 34;
+
+test "info line: a score is shown in the units of the win-rate model, a mate and a tablebase win as they are" {
+    const pos = try std.testing.allocator.create(position.Position);
+    defer std.testing.allocator.destroy(pos);
+    pos.init();
+    defer pos.deinit();
+    pos.set_fen(types.DEFAULT_FEN);
+    try std.testing.expectEqual(@as(i32, 909), shown_score(pos, 860));
+    try std.testing.expectEqual(@as(i32, -909), shown_score(pos, -860));
+    try std.testing.expectEqual(@as(i32, TB_SCORE_FLOOR - 1), shown_score(pos, TB_SCORE_FLOOR - 1));
+    for ([_]i32{ TB_WIN_SCORE - 7, 7 - TB_WIN_SCORE, hce.MateScore - 3, 0 }) |score| {
+        try std.testing.expectEqual(score, shown_score(pos, score));
+    }
+    pos.set_fen("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 0 1");
+    try std.testing.expectEqual(@as(i32, 700), shown_score(pos, 860));
+}
 
 test "info line: the bound follows the score, and follows wdl when wdl is shown, as Stockfish prints them" {
     const old_show_wdl = wdl_model.show_wdl;
@@ -2161,15 +2186,15 @@ test "info line: the bound follows the score, and follows wdl when wdl is shown,
 
     wdl_model.show_wdl = false;
     try std.testing.expectEqualStrings(
-        std.fmt.comptimePrint("info depth 9 seldepth 12 multipv 1 score cp {} lowerbound", .{comptime uci_centipawns(42)}) ++ InfoLineCase.STATS_AND_PV,
+        std.fmt.comptimePrint("info depth 9 seldepth 12 multipv 1 score cp {} lowerbound", .{comptime uci_centipawns(BARE_KINGS_42)}) ++ InfoLineCase.STATS_AND_PV,
         case.print(&buf, 1, .lower),
     );
-    try std.testing.expect(std.mem.find(u8, case.print(&buf, 2, .exact), std.fmt.comptimePrint("multipv 2 score cp {} nodes", .{comptime uci_centipawns(42)})) != null);
+    try std.testing.expect(std.mem.find(u8, case.print(&buf, 2, .exact), std.fmt.comptimePrint("multipv 2 score cp {} nodes", .{comptime uci_centipawns(BARE_KINGS_42)})) != null);
 
     wdl_model.show_wdl = true;
-    const p = wdl_model.predict(42, case.pos.absolute_ply());
+    const p = wdl_model.predict(BARE_KINGS_42, case.pos.absolute_ply());
     var expected = std.Io.Writer.fixed(&expected_buf);
-    try expected.print("info depth 9 seldepth 12 multipv 1 score cp {} wdl {} {} {} upperbound", .{ uci_centipawns(42), p.win, p.draw, p.loss });
+    try expected.print("info depth 9 seldepth 12 multipv 1 score cp {} wdl {} {} {} upperbound", .{ uci_centipawns(BARE_KINGS_42), p.win, p.draw, p.loss });
     try expected.writeAll(InfoLineCase.STATS_AND_PV);
     try std.testing.expectEqualStrings(expected.buffered(), case.print(&buf, 1, .upper));
 }

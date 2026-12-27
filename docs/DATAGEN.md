@@ -126,7 +126,7 @@ loader (`src/engine/datagen/book.zig`).
 ## Raw evaluation
 
 The engine post-processes the network output before the search sees it: a division by 8 for drawish material, a
-scaling by `(700 + phase_material / 32 - 5 * fifty) / 1024`, and contempt. With the default `raweval=false` the
+scaling by `(860 - 5 * fifty) / 1024`, and contempt. With the default `raweval=false` the
 recorded scores carry those transformations, so a network trained on them learns the scaled values and the engine
 then scales its output a second time at inference. `raweval=true` generates labels on the network's own scale: the
 datagen searches use the network output as is, and contempt is forced to 0. Positions the network is not used for
@@ -135,8 +135,7 @@ corrections in both modes.
 
 Nothing is rescaled to compensate: the adjudication thresholds, the opening rejection threshold (600 cp), the
 bulletformat recording window and the stored scores all operate on raw-scale scores, which are larger in magnitude
-than scaled ones (by about 1024/900 with full material and more as material comes off or the fifty-move counter
-grows). Datasets generated with and without `raweval=true` therefore label the same position differently and must
+than scaled ones (by about 1024/860, and more as the fifty-move counter grows). Datasets generated with and without `raweval=true` therefore label the same position differently and must
 not be mixed blindly; tell them apart by the `raw_eval` field of the summary line and the `Eval:` banner line.
 
 The search itself is not retuned, so raw-eval searches behave a little differently. Pruning margins and the

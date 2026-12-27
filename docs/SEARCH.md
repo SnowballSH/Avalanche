@@ -262,6 +262,22 @@
   the same depth with it, which is why an earlier look at the time to a fixed
   depth had rejected it: that is not a measure of strength.
 
+## Evaluation scale
+
+- The search sees 860/1024 of the network's output, less 5/1024 for every ply
+  of the fifty-move counter. It used to see 700/1024 plus a part that grew with
+  the material on the board, 909/1024 at the start of a game.
+- Margins, histories and corrections compare evaluations of positions with
+  different material. With a scale that follows the material every exchange
+  made the same advantage look smaller, by up to 23% over a whole game.
+- Four rounds of the experiment of "Testing many changes at once", 18,110 games
+  at 20,000 nodes a move, gave +3, +6, +4 and +5 Elo; together +4.7 (standard
+  error 1.5).
+- The win-rate model was fitted to scores on the old scale. `print_line`
+  converts the score with the material of the root position
+  (`in_win_rate_model_units`), so `score cp` and `UCI_ShowWDL` keep their
+  meaning. That is exact as long as the line does not take material off.
+
 ## Capture history
 
 - A table indexed by moving piece, target square and captured piece type is
