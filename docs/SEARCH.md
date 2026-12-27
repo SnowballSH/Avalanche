@@ -476,8 +476,13 @@ Tried and left out:
   that a match of its own with all the games would have had. The number of
   changes costs nothing.
 - What it measures is the effect of a change averaged over the settings of
-  the others. Two changes that only work together, or that do the same job
-  twice, need a second look with one of them fixed.
+  the others, in an engine that has a random half of all changes, good and
+  bad. That is not the engine the change will be added to, so the sum has to
+  be played against the engine as it was. It held for the first three changes
+  taken from the experiment: their estimates add up to 42 Elo, and 1,200
+  games of the three together gave +36 (95% interval +25 to +47). It did not
+  hold for the next step, four further changes and 25 numbers that each
+  looked good: together they gave -1 (-11 to +10) on top of the three.
 - 2,230 games at 20,000 nodes a move gave 48 effects with a standard error of
   4.2 Elo each. 8,000 nodes had been too few: the engine reaches depth 7 with
   them, where singular extensions hardly start.
