@@ -280,10 +280,15 @@
   would be searched to after its base reduction. The depth limits of both
   prunings, late move pruning, history pruning and the SEE threshold of
   captures still use `depth`.
-- All of them apply in PV nodes too, except at the root, as soon as one move
-  there has a score that is not a mate against the side to move. A late quiet
-  move is no better a candidate for being in the principal variation than for
-  refuting something. +11 Elo (standard error 3) over 5,086 games of the
+- All of them wait until one move of the node has a score that is not a mate
+  against the side to move, and never apply at the root. Non-PV nodes did not
+  wait: with the first moves mated and the rest pruned they reported a mate,
+  and the table kept it. 284 searches of 20,000 nodes reported 16 positions
+  that way; 7 of them are no mate, one is worth +47 for the side "mated" after
+  6 of its 36 moves.
+- They apply in PV nodes as well as in the others. A late quiet move is no
+  better a candidate for being in the principal variation than for refuting
+  something. +11 Elo (standard error 3) over 5,086 games of the
   experiment in "Testing many changes at once"; `bench` searches 12% more
   nodes, ten other positions 19% fewer to the same depth.
 

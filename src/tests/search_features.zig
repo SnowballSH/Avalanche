@@ -1,4 +1,5 @@
 const std = @import("std");
+const position = @import("../chess/position.zig");
 const types = @import("../chess/types.zig");
 const support = @import("support.zig");
 const bench = @import("../engine/bench.zig");
@@ -439,4 +440,50 @@ test "search: no move better than a repetition that is offered leaves an upper b
 
     try expectEqual(@as(i32, 0), negamax_below_the_root(&f, .PV, 4, -5000, 5000));
     try expectEqual(tt.Bound.Upper, s.ttable.get(f.pos.hash).?.flag);
+}
+
+const MATED_MOVES_COME_FIRST = 15000;
+
+fn is_checkmated(pos: *position.Position) bool {
+    const in_check = switch (pos.turn) {
+        inline else => |turn| pos.in_check(turn),
+    };
+    return in_check and pos.legal_moves().len == 0;
+}
+
+fn allows_mate_in_one(pos: *position.Position, move: types.Move) bool {
+    support.play(pos, move);
+    defer support.undo(pos, move);
+    for (pos.legal_moves().items()) |reply| {
+        support.play(pos, reply);
+        defer support.undo(pos, reply);
+        if (is_checkmated(pos)) return true;
+    }
+    return false;
+}
+
+test "search: moves are not pruned while every move searched so far is mated" {
+    var f = try support.SearchFixture.init("7r/kp1R4/p7/5P2/4Q2P/4K3/2P1N3/4q3 b - - 4 3");
+    defer f.deinit();
+    const s = f.searcher;
+
+    var saves_itself = false;
+    const moves = f.pos.legal_moves();
+    const threatened = f.pos.threatened;
+    for (moves.items()) |move| {
+        if (!allows_mate_in_one(f.pos, move)) {
+            saves_itself = true;
+        } else if (!move.is_capture()) {
+            search.quiet_history_entry(&s.history[@backingInt(f.pos.turn)], threatened, move).* = MATED_MOVES_COME_FIRST;
+        }
+    }
+    try expect(saves_itself);
+
+    for (1..6) |depth| {
+        var alpha: i32 = -1000;
+        while (alpha <= -500) : (alpha += 10) {
+            s.ttable.clear();
+            try expect(negamax_below_the_root(&f, .NonPV, depth, alpha, alpha + 1) > -hce.MateScore + hce.MaxMate);
+        }
+    }
 }

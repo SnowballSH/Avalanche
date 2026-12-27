@@ -1636,7 +1636,7 @@ pub const Searcher = struct {
             self.prefetch_child(pos, move);
 
             const escapes_mate = best_score > -hce.MateScore + hce.MaxMate;
-            if (!is_root and index > 1 and !in_check and (!on_pv or escapes_mate) and has_non_pawns) {
+            if (!is_root and index > 1 and !in_check and escapes_mate and has_non_pawns) {
                 const lmr_depth: i32 = @max(@as(i32, @intCast(depth)) - 1 - QuietLMR[@min(depth, 63)][@min(index, 63)], 0);
 
                 if (!is_important and depth <= parameters.SEEPruningDepth) {
