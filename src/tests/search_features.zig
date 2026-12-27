@@ -225,6 +225,16 @@ test "helpers: a helper's job leaves is_searching to the UCI thread and the main
     try expect(helper.shared.is_searching);
 }
 
+test "static fail high: halfway between beta and the evaluation, but beta next to a mate or tablebase score" {
+    try expectEqual(@as(i32, 150), search.static_fail_high(100, 200));
+    try expectEqual(@as(i32, -50), search.static_fail_high(-100, 0));
+    try expectEqual(@as(i32, 100), search.static_fail_high(100, 100));
+    for ([_]i32{ -hce.MateScore + 10, 10 - search.TB_WIN_SCORE }) |lost| {
+        try expectEqual(lost, search.static_fail_high(lost, -100));
+        try expectEqual(@as(i32, 100), search.static_fail_high(100, -lost));
+    }
+}
+
 test "eval swing: a quiet move gains history if the evaluation rose for its side and loses it if it fell" {
     var f = try support.SearchFixture.init(types.DEFAULT_FEN);
     defer f.deinit();

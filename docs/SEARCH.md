@@ -224,6 +224,22 @@
   ProbCut threshold keep the static eval, so they stay comparable from ply to
   ply.
 
+## Score of a static fail high
+
+- Two places return without searching a move because the static evaluation is
+  above beta: reverse futility pruning, and the stand-pat of quiescence. Both
+  returned beta. They now return the middle of beta and the evaluation
+  (`static_fail_high`), or beta where either is a tablebase or mate score:
+  halfway to one of those means nothing.
+- Returning beta throws away by how much the node failed high. The parent
+  stores its own alpha as the bound, however bad the move was, and the next
+  search of that position with a lower window has to find out again. The full
+  evaluation is not returned either, because no search has confirmed it.
+- +21 Elo (standard error 4) at 20,000 nodes a move in the experiment of
+  "Testing many changes at once". Ten test positions took 17% more nodes to
+  the same depth with it, which is why an earlier look at the time to a fixed
+  depth had rejected it: that is not a measure of strength.
+
 ## Capture history
 
 - A table indexed by moving piece, target square and captured piece type is
@@ -436,6 +452,25 @@ Tried and left out:
   The list's length is otherwise reloaded after every move stored. 0.18%
   fewer instructions, and no difference in cycles over nine alternating
   pairs on the M4.
+
+## Testing many changes at once
+
+- A match of 2,000 games at a fixed number of nodes tells changes of about 9
+  Elo apart (95%), and most search changes are worth less. One match for each
+  of them spends all its games on one question.
+- Instead one build has every change behind a switch. For each opening, one
+  copy of the engine gets a random half of the switches and the other copy
+  exactly the other half, and they play it with both colours. Every switch is
+  then set differently in every game, so every game informs every change, and
+  a least-squares fit of the results gives each effect with the precision
+  that a match of its own with all the games would have had. The number of
+  changes costs nothing.
+- What it measures is the effect of a change averaged over the settings of
+  the others. Two changes that only work together, or that do the same job
+  twice, need a second look with one of them fixed.
+- 2,230 games at 20,000 nodes a move gave 48 effects with a standard error of
+  4.2 Elo each. 8,000 nodes had been too few: the engine reaches depth 7 with
+  them, where singular extensions hardly start.
 
 ## Compile-time and run-time parameters of the search
 

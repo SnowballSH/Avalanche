@@ -188,6 +188,13 @@ pub fn update_correction(entry: *i16, best_score: i32, static_eval: i32, depth: 
     entry.* = @intCast(value + bonus - @divTrunc(value * @as(i32, @intCast(@abs(bonus))), CORRHIST_LIMIT));
 }
 
+/// What a node returns that the static evaluation alone puts above beta: halfway, for the evaluation was not searched.
+/// See docs/SEARCH.md, "Score of a static fail high".
+pub inline fn static_fail_high(beta: i32, eval: i32) i32 {
+    if (is_tablebase_or_mate(beta) or is_tablebase_or_mate(eval)) return beta;
+    return @divTrunc(beta + eval, 2);
+}
+
 pub inline fn is_prunable_quiet(move: types.Move, killers: [2]types.Move) bool {
     return !move.is_capture() and !move.is_promotion() and
         move.to_u16() != killers[0].to_u16() and move.to_u16() != killers[1].to_u16();
@@ -1431,7 +1438,7 @@ pub const Searcher = struct {
                     n -= parameters.RFPImprovingDeduction;
                 }
                 if (eval - n >= beta) {
-                    return beta;
+                    return static_fail_high(beta, eval);
                 }
             }
 
@@ -1978,7 +1985,7 @@ pub const Searcher = struct {
             best_score = self.corrected_eval(pos, color, raw_eval);
 
             if (best_score >= beta) {
-                return beta;
+                return static_fail_high(beta, best_score);
             }
             if (best_score > alpha) {
                 alpha = best_score;
