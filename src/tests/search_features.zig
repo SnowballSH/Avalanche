@@ -4,6 +4,7 @@ const types = @import("../chess/types.zig");
 const support = @import("support.zig");
 const bench = @import("../engine/bench.zig");
 const hce = @import("../engine/hce.zig");
+const parameters = @import("../engine/parameters.zig");
 const search = @import("../engine/search.zig");
 const strength = @import("../engine/strength.zig");
 const tt = @import("../engine/tt.zig");
@@ -481,6 +482,31 @@ test "search: no move better than a repetition that is offered leaves an upper b
 
     try expectEqual(@as(i32, 0), negamax_below_the_root(&f, .PV, 4, -5000, 5000));
     try expectEqual(tt.Bound.Upper, s.ttable.get(f.pos.hash).?.flag);
+}
+
+const SCORE_OF_THE_HASH_MOVE = 60;
+
+fn nodes_with_a_singular_hash_move(ply: u32, depth: usize) !u64 {
+    var f = try support.SearchFixture.init("2kr3r/ppp1qppp/2n1bn2/3p4/3P4/2N1PN2/PP3PPP/R2QKB1R w KQ - 0 10");
+    defer f.deinit();
+    const s = f.searcher;
+    _ = f.run(1);
+    var entry = s.ttable.get(f.pos.hash).?;
+    entry.depth = @intCast(depth);
+    entry.flag = .Lower;
+    entry.score = SCORE_OF_THE_HASH_MOVE;
+    s.ttable.set(f.pos.hash, entry);
+    s.iteration_depth = 30;
+    s.time_stop = false;
+    s.ply = ply;
+    const before = s.total_nodes();
+    _ = s.negamax(f.pos, .White, .scaled, depth, SCORE_OF_THE_HASH_MOVE, SCORE_OF_THE_HASH_MOVE + 1, false, .NonPV, false);
+    return s.total_nodes() - before;
+}
+
+test "search: whether a hash move is tested for being singular does not depend on the depth left at its ply" {
+    const depth: usize = @intCast(parameters.SEDepth);
+    try expectEqual(try nodes_with_a_singular_hash_move(4, depth), try nodes_with_a_singular_hash_move(2 * @as(u32, @intCast(depth)), depth));
 }
 
 const MATED_MOVES_COME_FIRST = 15000;

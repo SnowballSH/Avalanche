@@ -189,6 +189,24 @@
   40,000 and 80,000 a move, 182 positions) 41 moves changed; a search of 400,000
   nodes preferred the new move in 15 and the old one in 15.
 
+## Singular extensions deep in the tree
+
+- A hash move is only tested for being singular at a ply below twice the depth
+  of the iteration, which keeps a line of extensions from running away. The rule
+  used to compare the ply with twice the depth left at the node, so it also
+  forbade the test where it is wanted, at the end of long lines, and the more so
+  the longer the search. Share of the tests it forbade, on 12 positions from
+  fast games:
+
+  | Nodes a move | 20,000 | 100,000 | 1,000,000 | 3,000,000 |
+  |---|---|---|---|---|
+  | twice the depth left | 0.4% | 3.9% | 13.3% | 21.9% |
+  | twice the depth of the iteration | 0.0% | 0.1% | 0.1% | 0.2% |
+
+- 60 positions take 5.5% more nodes to depth 18 (95% interval -7% to +20%).
+- Not measured in games: at the 20,000 nodes a move of the experiment the two
+  rules are the same, so this needs a match at a long time control.
+
 ## Late move reductions
 
 - The history term that shortens or lengthens a reduction is, for quiet moves,

@@ -358,7 +358,6 @@ pub const Searcher = struct {
     max_millis: u64 = 0,
     ideal_time: u64 = 0,
     force_thinking: bool = false,
-    iterative_deepening_depth: usize = 0,
     timer: types.Timer = undefined,
 
     soft_max_nodes: ?u64 = null,
@@ -432,7 +431,8 @@ pub const Searcher = struct {
     exact_scores_only: bool = false,
     ponder_move: types.Move = types.Move.empty(),
     info_out: ?*std.Io.Writer = null,
-    reported_depth: usize = 0,
+    /// Of the main thread the same for all windows of an iteration, of a helper that of its job.
+    iteration_depth: usize = 0,
     rng: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     rng_seeded: bool = false,
 
@@ -627,7 +627,7 @@ pub const Searcher = struct {
 
     inline fn soft_limit_reached(self: *Searcher, factor: f32) bool {
         if (self.thread_id != 0) return false;
-        if (self.iterative_deepening_depth <= self.min_depth) return false;
+        if (self.iteration_depth <= self.min_depth) return false;
         if (self.soft_max_nodes) |limit| {
             if (self.total_nodes() >= limit) return true;
         }
@@ -922,7 +922,7 @@ pub const Searcher = struct {
     fn search_root_line(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, tdepth: usize, previous_score: i32) ?i32 {
         self.ply = 0;
         self.seldepth = 0;
-        self.reported_depth = tdepth;
+        self.iteration_depth = tdepth;
         self.withdraw_root_improvement();
 
         var alpha = -hce.MateScore;
@@ -946,7 +946,6 @@ pub const Searcher = struct {
                 alpha = -hce.MateScore;
                 beta = hce.MateScore;
             }
-            self.iterative_deepening_depth = @max(self.iterative_deepening_depth, depth);
             if (platform.has_threads and depth > 1) {
                 self.helpers(pos, color, mode, depth, alpha, beta);
             }
@@ -1275,6 +1274,7 @@ pub const Searcher = struct {
         self.best_move = types.Move.empty();
         self.timer = types.Timer.start();
         self.force_thinking = true;
+        self.iteration_depth = depth;
         self.ply = 0;
         self.seldepth = 0;
 
@@ -1686,7 +1686,7 @@ pub const Searcher = struct {
 
             legals += 1;
             if (is_root and self.reports_live_info()) {
-                self.report_current_move(pos, move, legals, self.reported_depth);
+                self.report_current_move(pos, move, legals, self.iteration_depth);
             }
 
             var extension: i32 = 0;
@@ -1694,7 +1694,7 @@ pub const Searcher = struct {
             // zig fmt: off
             if (self.ply > 0
                 and !is_root
-                and self.ply < depth * 2
+                and self.ply < self.iteration_depth * 2
                 and depth >= parameters.SEDepth
                 and tthit
                 and entry.?.flag != tt.Bound.Upper
@@ -1849,7 +1849,7 @@ pub const Searcher = struct {
                     alpha = score;
 
                     if (is_root and self.thread_id == 0) {
-                        self.capture_root_line(&self.root_improvement, score, self.reported_depth);
+                        self.capture_root_line(&self.root_improvement, score, self.iteration_depth);
                         self.root_improved = true;
                     }
 
