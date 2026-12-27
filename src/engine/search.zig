@@ -1904,6 +1904,8 @@ pub const Searcher = struct {
             }
         }
 
+        // The repetition is there also if the move that repeats was pruned.
+        if (alpha_to_beat > initial_alpha) best_score = @max(best_score, alpha_to_beat);
         best_score = std.math.clamp(best_score, tb_min, tb_max);
 
         if (self.exclude_move[self.ply].to_u16() == 0 and !(is_root and self.root_excluded_count > 0)) {

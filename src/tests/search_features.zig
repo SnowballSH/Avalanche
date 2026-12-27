@@ -428,15 +428,29 @@ fn negamax_below_the_root(f: *support.SearchFixture, comptime node: search.NodeT
     };
 }
 
+fn play_below_the_root(f: *support.SearchFixture, moves: []const []const u8) !void {
+    const s = f.searcher;
+    for (moves) |text| {
+        s.move_history[0] = try support.play_uci(f.pos, text);
+        try s.hash_history.append(f.pos.hash);
+    }
+    s.moved_piece_history[0] = f.pos.mailbox[s.move_history[0].to];
+}
+
+test "search: a repetition that is offered is worth a draw, also where the moves that repeat are pruned" {
+    for (1..9) |depth| {
+        var f = try support.SearchFixture.init("1r4k1/5ppp/8/8/8/7P/4QPP1/6K1 w - - 0 1");
+        defer f.deinit();
+        try play_below_the_root(&f, &.{ "g1h1", "b8a8", "h1g1" });
+        try expectEqual(@as(i32, 0), negamax_below_the_root(&f, .PV, depth, -5000, 5000));
+    }
+}
+
 test "search: no move better than a repetition that is offered leaves an upper bound in the table" {
     var f = try support.SearchFixture.init("k7/8/8/8/8/8/4Q3/7K w - - 0 1");
     defer f.deinit();
     const s = f.searcher;
-    for ([_][]const u8{ "h1h2", "a8a7", "h2h1" }) |text| {
-        s.move_history[0] = try support.play_uci(f.pos, text);
-        try s.hash_history.append(f.pos.hash);
-    }
-    s.moved_piece_history[0] = .WHITE_KING;
+    try play_below_the_root(&f, &.{ "h1h2", "a8a7", "h2h1" });
 
     try expectEqual(@as(i32, 0), negamax_below_the_root(&f, .PV, 4, -5000, 5000));
     try expectEqual(tt.Bound.Upper, s.ttable.get(f.pos.hash).?.flag);

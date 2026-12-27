@@ -95,6 +95,10 @@
   (`alpha_to_beat`). It used to be stored as an exact score if it was above the
   alpha of the call: a drawn score that depends on the moves played before,
   which every other path to the position then took for its value.
+- The node does not return less than that draw. The move that repeats can be
+  pruned like any other quiet one, and since PV nodes prune late moves too, a
+  side that was behind got the score of the few moves that were searched although
+  it had a draw.
 - Measured on 181 positions from fast games against the version before, two-core
   Neoverse N1: 6.6% fewer nodes to depth 12 (95% interval 1.2% to 11.8%) and 8.3%
   less time (2.7% to 13.6%); to depth 13, 2.7% fewer nodes (-8.8% to +3.8%). Not
