@@ -17,9 +17,9 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "AspirationDeltaPercent", .value = 29, .min_value = 10, .max_value = 60, .c_end = 2.5, .worth_tuning = true },
 
     .{ .name = "TmSoftFactor", .value = 37, .min_value = 18, .max_value = 70, .c_end = 2.5, .worth_tuning = true },
-    .{ .name = "TmHardFactor", .value = 64, .min_value = 32, .max_value = 140, .c_end = 5, .worth_tuning = true },
+    .{ .name = "TmHardFactor", .value = 95, .min_value = 32, .max_value = 140, .c_end = 5, .worth_tuning = true },
     .{ .name = "TmStabilityBase", .value = 110, .min_value = 95, .max_value = 135, .c_end = 2, .worth_tuning = true },
-    .{ .name = "TmStabilityMultiplier", .value = 3, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "TmStabilityMultiplier", .value = 5, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "TmStabilityMin", .value = 50, .min_value = 30, .max_value = 70, .c_end = 2, .worth_tuning = true },
     .{ .name = "TmScoreDropMultiplier", .value = 110, .min_value = 100, .max_value = 150, .c_end = 2.5, .worth_tuning = true },
     .{ .name = "TmScoreDropThreshold", .value = 14, .min_value = 5, .max_value = 40, .c_end = 1.75, .r_end = 0.002, .worth_tuning = true },
@@ -27,7 +27,7 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "NodeTmBase", .value = 144, .min_value = 100, .max_value = 250, .c_end = 8, .worth_tuning = true },
     .{ .name = "NodeTmMultiplier", .value = 174, .min_value = 80, .max_value = 260, .c_end = 10, .worth_tuning = true },
     .{ .name = "NodeTmMin", .value = 50, .min_value = 20, .max_value = 90, .c_end = 3.5, .worth_tuning = false },
-    .{ .name = "NodeTmMax", .value = 200, .min_value = 110, .max_value = 350, .c_end = 12, .worth_tuning = true },
+    .{ .name = "NodeTmMax", .value = 260, .min_value = 110, .max_value = 350, .c_end = 12, .worth_tuning = true },
 
     .{ .name = "RFPDepth", .value = 8, .min_value = 5, .max_value = 12, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "RFPMultiplier", .value = 85, .min_value = 30, .max_value = 130, .c_end = 5, .worth_tuning = true },

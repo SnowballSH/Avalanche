@@ -131,12 +131,32 @@
 - The line is reported as a `lowerbound`: root moves not yet searched can only
   raise the score.
 - With `MultiPV` above 1 or limited strength nothing is taken from a line that was
-  cut off, because those compare lines of one depth. It does in datagen as well,
+  cut off, because those compare lines of one depth. The same goes for datagen,
   which records the score: a `lowerbound` is not one (`exact_scores_only`). A
   search cut off in its first iteration still has no line, which datagen relies on.
 - Not measured in games. On 182 positions from fast games, searched with 15,000,
   25,000, 40,000 and 60,000 nodes a move, 19 of 728 moves changed; a search of
   400,000 nodes preferred the new move in 10 and the old one in 7.
+
+## Time for a move
+
+- The time planned for a move is multiplied by two factors after every iteration:
+  one falls by `TmStabilityMultiplier` percent for each iteration in a row that
+  kept the best move, the other rises with the share of the nodes that went into
+  other moves, up to `NodeTmMax` percent. `TmHardFactor` / 1024 of the clock (and
+  two increments) is the most a move can take.
+- All three are set so that easy moves get less and hard moves more than before:
+  5 for 3, 260 for 200, 95 for 64. The three together gave +20.5 Elo (standard
+  error 5.1) in 1,232 games against the old values, after every one of them had
+  been positive in two rounds of 4,004 and 2,002 games where they were varied one
+  by one (+4.8, +2.9 and +2.6, standard error 2.4).
+- Those games were played on a clock that counts nodes, in a build made for the
+  purpose: 100 nodes are a millisecond, the control is 8 s + 0.08 s, and that
+  makes about 22,000 nodes a move. Time rules can then be tested on a busy
+  machine, but it says nothing about losses on time. The hard limit is 9.3% of
+  the clock, so these values do not bring any nearer.
+- Less time for every move, `TmSoftFactor` 31 for 37 and `NodeTmBase` 132 for 144,
+  made no difference (+1.0, standard error 4.1).
 
 ## Time and a falling score
 
