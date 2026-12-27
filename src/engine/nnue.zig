@@ -307,12 +307,12 @@ pub const NNUE = struct {
         self.recording = true;
     }
 
-    pub inline fn commit(self: *NNUE, pos: *const position.Position, comptime mover: types.Color, king_moved: bool) void {
+    pub inline fn commit(self: *NNUE, pos: *const position.Position, comptime mover: types.Color, king_moved: bool, gives_check: bool) void {
         self.recording = false;
         if (comptime weights.NUM_INPUT_BUCKETS > 1) {
             if (king_moved) self.flag_king_bucket_change(pos, mover);
         }
-        if (self.storage.?.cache.get(pos.hash) == null) self.materialize(pos);
+        if (!gives_check and self.storage.?.cache.get(pos.hash) == null) self.materialize(pos);
     }
 
     pub inline fn pop(self: *NNUE) void {

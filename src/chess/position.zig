@@ -586,7 +586,7 @@ pub const Position = struct {
         self.history[self.game_ply] = undo;
         self.hash ^= state_key;
 
-        self.evaluator.nnue_evaluator.commit(self, color, pt == types.PieceType.King);
+        self.evaluator.nnue_evaluator.commit(self, color, pt == types.PieceType.King, undo.king_attackers != 0);
 
         if (comptime builtin.mode == .debug) {
             std.debug.assert(self.pawn_hash == self.compute_pawn_hash());
