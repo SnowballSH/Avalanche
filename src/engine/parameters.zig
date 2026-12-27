@@ -92,6 +92,7 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "LMRCutoffCount", .value = 2, .min_value = 0, .max_value = 6, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "LMRHashCapture", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "HindsightMargin", .value = 150, .min_value = 40, .max_value = 400, .c_end = 15, .worth_tuning = true },
+    .{ .name = "LMRCorrectionMargin", .value = 24, .min_value = 8, .max_value = 80, .c_end = 4, .worth_tuning = true },
     .{ .name = "LMRHistoryDivisor", .value = 8020, .min_value = 3072, .max_value = 16384, .c_end = 460, .worth_tuning = true },
 
     .{ .name = "HistoryBonusMultiplier", .value = 404, .min_value = 160, .max_value = 700, .c_end = 27, .worth_tuning = true },
@@ -201,6 +202,7 @@ pub var LMRCheck: i32 = int_default("LMRCheck");
 pub var LMRCutoffCount: i32 = int_default("LMRCutoffCount");
 pub var LMRHashCapture: i32 = int_default("LMRHashCapture");
 pub var HindsightMargin: i32 = int_default("HindsightMargin");
+pub var LMRCorrectionMargin: i32 = int_default("LMRCorrectionMargin");
 pub var LMRHistoryDivisor: i32 = int_default("LMRHistoryDivisor");
 
 pub var HistoryBonusMultiplier: i32 = int_default("HistoryBonusMultiplier");

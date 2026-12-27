@@ -393,6 +393,9 @@
 - Reverse futility pruning leaves out a node that the table knows as a PV node.
   The mark (`was_pv`) is kept when the position is stored again from another
   node type.
+- Late moves are reduced one ply less where the correction histories move the
+  evaluation by more than `LMRCorrectionMargin`: the network is known to be wrong
+  about positions like this one.
 
 ## Move picking
 

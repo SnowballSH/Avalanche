@@ -1784,6 +1784,10 @@ pub const Searcher = struct {
                         reduction -= parameters.LMRCheck;
                     }
 
+                    if (@abs(static_eval - raw_eval) > parameters.LMRCorrectionMargin) {
+                        reduction -= 1;
+                    }
+
                     var lmr_history: i32 = self.quiet_history(color, threatened, move).*;
                     if (!is_capture and !is_null_or_singular) {
                         const moved_piece = self.moved_piece_history[self.ply - 1];
