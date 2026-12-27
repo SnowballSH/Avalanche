@@ -1302,10 +1302,6 @@ pub const Searcher = struct {
             return if (in_check) self.contempt_score() else hce.evaluate_mode(pos, color, mode);
         }
 
-        if (in_check) {
-            depth += 1;
-        }
-
         if (!is_root) {
             if (self.draw_score(pos, color, in_check, on_pv)) |draw| {
                 return draw;

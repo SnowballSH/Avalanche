@@ -166,6 +166,18 @@
   - The hash move is a capture and the move is quiet. The best move known wins
     material, and a quiet move seldom does better.
 
+## Checks are not extended
+
+- Every node in check used to be searched one ply deeper. `bench` searches
+  30% fewer nodes without that. Checks are still not judged too early:
+  quiescence search tries every evasion, and late moves that give check are
+  reduced by `LMRCheck` less.
+- +5.3 Elo (standard error 2.6) as one of 15 groups of changes in 5,008 games
+  at 20,000 nodes a move; three earlier rounds gave -1, +6 and +7. Together with
+  the settings of `RFPImprovingDeduction`, `EvalSwingOffset` and
+  `EvalSwingMultiplier` from the same round: 2,400 games against the version
+  before, +17.0 Elo (95% interval +9.4 to +24.5).
+
 ## Depth in hindsight
 
 - A late move is searched at a reduced depth on the assumption that it is bad.
