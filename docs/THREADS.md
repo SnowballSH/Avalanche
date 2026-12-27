@@ -14,7 +14,8 @@ per move and became the dominant cost at high thread counts.
 
 A worker owns its `Searcher`: the worker thread allocates and initialises it
 after NUMA placement, so its 3.8 MiB of tables are first touched, and
-therefore physically allocated, on the node the thread runs on. The largest
+therefore physically allocated, on the node the thread runs on. The same holds
+for the evaluator's block of its root position, up to 10 MiB. The largest
 of them, the 1.1 MiB continuation history, is on a huge page where the OS has
 them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is
 created by the UCI thread, which is not bound, so its tables are not placed.

@@ -125,9 +125,10 @@ treats as unreachable.
 - **Continuation history** (`search.zig`): 1.1 MiB, rounded up to one huge page. Label
   `search`.
 - **Evaluator storage** (`nnue.zig`): the accumulator frames, their move records and the
-  evaluation cache of a `Position` are one block. A compile-time check keeps it within one huge
-  page, which is why the frame stack has 254 entries and not 256: the first huge page is resident
-  in full once it is touched, and a second one would be for 3 KiB of records. Label `evaluator`.
+  evaluation cache of a `Position` are one block of 9 MiB, rounded up to five huge pages: 1 MiB of
+  frames and records, then the cache of 8 MiB. A compile-time check keeps the frames and records
+  within the first huge page. A block whose position is never searched is hardly resident, because
+  a zeroed cache is an empty one. Label `evaluator`. Before the cache grew from 1 MiB to 8 MiB:
   A Zen 4 server CPU, single thread, against the block coming from the C allocator on 4 KiB pages:
   `bench` +0.4% (seven rounds, 0.998 to 1.011), 3 s searches +0.2% (1.000 to 1.005), and 0.8 ms
   less start-up.
@@ -173,8 +174,8 @@ an Apple M4, kernel 7.1), `bench` with the default 16 MiB hash and one thread. F
 
 The 1.6 MiB of extra resident memory is the rounding of the network to 13 whole huge pages. The
 table was taken before the compact feature rows (a block of 16,384 kB), before the continuation
-history shrank to 1.1 MiB (a block of 2,048 kB) and before the evaluator storage became a block: each `Position` now adds one more
-huge page (2,048 kB) where it had 1 MiB of C-allocator memory, and `bench` has two.
+history shrank to 1.1 MiB (a block of 2,048 kB) and before the evaluator storage became a block: each `Position` that is searched now adds up to five
+huge pages (10,240 kB) where it had 1 MiB of C-allocator memory.
 
 Page faults and CPU time from `perf stat` (the fault counts are exact; the machine was heavily
 loaded, so the CPU times are inflated for both and only their ratio means something; start-up
@@ -221,8 +222,8 @@ capture history (9 KiB) and the rows of `pv` in use (400 bytes per ply). Togethe
 more than L1, well inside L2, and about 65 pages of 4 KiB.
 
 The accumulator frames are touched two at a time, and a frame is exactly 4 KiB. The evaluation
-cache is probed at one random entry per move played. Both are in the evaluator's block, one huge
-page on Linux. The Finny table is touched one 2 KiB entry per king-bucket refresh.
+cache is probed at one random entry per move played, fetched before the move is. Both are in the
+evaluator's block, five huge pages on Linux. The Finny table is touched one 2 KiB entry per king-bucket refresh.
 
 ## Not done
 

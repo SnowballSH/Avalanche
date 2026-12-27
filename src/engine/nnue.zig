@@ -270,8 +270,8 @@ const MOVE_SHAPES = [_]struct { added: usize, removed: usize }{
 };
 
 comptime {
-    if (@sizeOf(Storage) > large_memory.HUGE_PAGE_SIZE) {
-        @compileError("nnue.Storage must fit one huge page: lower STACK_CAP or the evaluation cache");
+    if (@offsetOf(Storage, "cache") > large_memory.HUGE_PAGE_SIZE) {
+        @compileError("the accumulator frames and their records must fit one huge page: lower STACK_CAP");
     }
 }
 
@@ -290,7 +290,7 @@ pub const NNUE = struct {
 
     pub fn allocate_storage(self: *NNUE) void {
         const storage = large_memory.create(Storage, "evaluator") catch platform.fatal("out of memory: evaluator", .{});
-        storage.cache.clear();
+        // The new block is zeroed, which is a cleared cache.
         storage.network_generation = weights.generation;
         self.adopt_storage(storage);
     }
@@ -343,6 +343,10 @@ pub const NNUE = struct {
             if (king_moved) self.flag_king_bucket_change(pos, mover);
         }
         if (!gives_check and self.storage.?.cache.get(pos.hash) == null) self.materialize(pos);
+    }
+
+    pub inline fn prefetch_evaluation(self: *const NNUE, key: u64) void {
+        self.storage.?.cache.prefetch(key);
     }
 
     pub inline fn pop(self: *NNUE) void {

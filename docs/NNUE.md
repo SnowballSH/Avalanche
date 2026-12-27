@@ -74,17 +74,18 @@ same position: a quiescence node that fails low without a best move is not store
 transposition table, quiescence evaluates before it probes the table, razoring hands a node that
 was just evaluated to quiescence, and every re-search and every new iteration walks over the
 leaves of the one before. Of the 12.57M network evaluations of a `bench` run, 4.70M (37.4%) were of
-a position evaluated earlier in the run. So every `Position` keeps a direct-mapped table of 2^17
-outputs, 1 MiB. A helper thread has one such position, the root position of its `Searcher`. The
+a position evaluated earlier in the run. So every `Position` keeps a direct-mapped table of 2^20
+outputs, 8 MiB (2^17 and 1 MiB in the wasm build). A helper thread has one such position, the root position of its `Searcher`. The
 main thread searches the position it is given (the UCI layer's, or that of `bench` or datagen),
-and its `Searcher` owns a root position as well, with a cache it does not use. An entry is 8
+and its `Searcher` owns a root position as well, with a cache it does not use and whose memory is
+therefore never touched: a vacant entry is all zeros, like a new block. An entry is 8
 bytes: the output in 20 bits and 44 further bits of the Zobrist hash. The largest output any head
 can produce is ±207212 (the single-layer head with weights no trained network has, see there),
-and the most negative 20-bit value is never an output: it marks an entry that holds nothing. The
-slot is the low 17 bits of the hash (the transposition table uses the high
-ones), so 61 bits of the hash decide a hit, against the 32 key bits and the index of the
-transposition table. The evaluations are therefore those of the head except when two positions
-agree in those 61 bits, about once in 2^44 probes that land on another position's entry. The
+and the most negative 20-bit value is never an output: outputs are stored relative to it, so that
+0 marks an entry that holds nothing. The slot is the low 20 bits of the hash (the transposition
+table uses the high ones), so all 64 bits of the hash decide a hit, against the 32 key bits and
+the index of the transposition table. The evaluations are therefore those of the head except when
+two positions have the same hash, about once in 2^44 probes that land on another position's entry. The
 side-to-move key is folded into the hash when the output is asked for the side not to move. The
 scaling the search applies to the output (`EvalScale`, material, the fifty-move counter) comes
 after the cache, because the counter is not part of the hash. A cache belongs to the network it
@@ -104,6 +105,22 @@ net.
 |---|---|---|---|---|---|---|---|
 | `bench` (depth 14, 15.5M nodes) | 14.1% | 17.8% | 23.1% | 29.8% | 34.6% | 36.5% | 37.4% |
 | the same positions to depth 18 (91.0M nodes) | | | | 22.5% | 27.9% | | |
+
+The table had 2^17 entries until its slot was fetched ahead of the probe. `commit` looks a position
+up as soon as the move is played, and on a Neoverse N1, where a table of 1 MiB fills the
+second-level cache, 6% of the search was spent waiting for that one load. `prefetch_child` now asks
+for the slot together with the transposition-table entry, before the move is played, and the entries
+of the correction histories are asked for when a node is entered. With the wait hidden, a larger
+table costs nothing and hits more often. Time per node against the build without prefetches, same
+trees, six positions searched for 700,000 nodes with a 16 MiB hash:
+
+| Entries | 2^17 | 2^18 | 2^19 | 2^20 |
+|---|---|---|---|---|
+| slot prefetched | -2.2% | -4.2% | -6.1% | |
+| corrections prefetched too | -3.3% | | -8.2% | -9.4% |
+
+The standard errors are 0.2 to 0.4%. The rows were measured against each other and chained; the
+last figure is a direct comparison. Not timed on x86-64.
 
 **Lazy updates.** `push` (first thing in `play_move`) opens a frame, `toggle`, `move` and `capture`
 record the piece changes in it, and `commit` closes it; for a king move it compares the bucket and
@@ -153,9 +170,9 @@ transposition-table entry to come from memory whatever else it does. A move with
 changes (castling, en passant, promotion) is one pass per perspective where it used to be one per
 change; such moves are 0.7% of the frames.
 
-Tried and left out: prefetching the cache slot when the search prefetches the transposition-table
-entry, before the move is played (a Zen 5 server CPU: `bench` +0.5%, the 3 s searches -0.3%,
-within the noise of that measurement), and 16-byte entries with the whole key (the fourth row of
+These measurements are older than the prefetch of the slot and the table of 2^20 entries. On the Zen 5
+server CPU the prefetch alone had shown nothing with 2^17 entries (`bench` +0.5%, the 3 s searches
+-0.3%). Tried and left out: 16-byte entries with the whole key (the fourth row of
 the table against the fifth: the smaller table stays in the caches better). The measurements were
 taken with 24 output bits and 40 hash bits in an entry.
 

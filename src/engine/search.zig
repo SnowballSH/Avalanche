@@ -441,6 +441,18 @@ pub const Searcher = struct {
         return &self.nonpawn_correction[@backingInt(color)][@backingInt(key_color)][@as(usize, @intCast(pos.nonpawn_hash[@backingInt(key_color)] % CORRHIST_SIZE))];
     }
 
+    inline fn prefetch_child(self: *const Searcher, pos: *const position.Position, move: types.Move) void {
+        const key = pos.prefetch_key_after(move);
+        self.ttable.prefetch(key);
+        pos.evaluator.nnue_evaluator.prefetch_evaluation(key);
+    }
+
+    inline fn prefetch_corrections(self: *Searcher, pos: *const position.Position, comptime color: types.Color) void {
+        @prefetch(self.pawn_correction_entry(pos, color), .{});
+        @prefetch(self.nonpawn_correction_entry(pos, color, .White), .{});
+        @prefetch(self.nonpawn_correction_entry(pos, color, .Black), .{});
+    }
+
     inline fn corrected_eval(self: *Searcher, pos: *const position.Position, comptime color: types.Color, raw_eval: i32) i32 {
         const correction = weighted_correction(
             self.pawn_correction_entry(pos, color).*,
@@ -1252,6 +1264,8 @@ pub const Searcher = struct {
         const is_root = node == NodeType.Root;
         const on_pv: bool = node != NodeType.NonPV;
 
+        self.prefetch_corrections(pos, color);
+
         const in_check = pos.in_check(color);
 
         if (self.ply == MAX_PLY) {
@@ -1687,7 +1701,7 @@ pub const Searcher = struct {
 
             const nodes_before = self.shared.nodes;
 
-            self.ttable.prefetch(pos.prefetch_key_after(move));
+            self.prefetch_child(pos, move);
 
             const is_winning_capture = is_capture and picker.current_is_winning_capture();
 
@@ -1923,6 +1937,8 @@ pub const Searcher = struct {
 
         self.pv_size[self.ply] = 0;
 
+        self.prefetch_corrections(pos, color);
+
         const in_check = pos.in_check(color);
 
         if (self.ply == MAX_PLY) {
@@ -2020,7 +2036,7 @@ pub const Searcher = struct {
                 }
             }
 
-            self.ttable.prefetch(pos.prefetch_key_after(move));
+            self.prefetch_child(pos, move);
 
             self.move_history[self.ply] = move;
             self.moved_piece_history[self.ply] = pos.mailbox[move.from];
