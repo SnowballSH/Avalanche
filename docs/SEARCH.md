@@ -156,7 +156,10 @@
   machine, but it says nothing about losses on time. The hard limit is 9.3% of
   the clock, so these values do not bring any nearer.
 - Less time for every move, `TmSoftFactor` 31 for 37 and `NodeTmBase` 132 for 144,
-  made no difference (+1.0, standard error 4.1).
+  made no difference (+1.0, standard error 4.1). Neither did a further step the
+  same way: a multiplier of 7 with a minimum of 42 (+3.1, 4.8), and 330 and 130
+  for the two limits (-5.0, 4.8). Giving a move more time when its score is below
+  that of the move before gained +2.2 (2.0) in four rounds and was left out.
 
 ## Time and a falling score
 
@@ -569,6 +572,11 @@ Tried and left out:
   `RFPImprovingDeduction`, evaluation swings that count more), two had lost
   about as much (reductions, singular extensions with internal iterative
   reduction). The three alone gave +17.0 (+9.4 to +24.5) in 2,400 games.
+- What is chosen at 20,000 nodes a move need not hold in longer searches. The
+  score of a static fail high, late move pruning in PV nodes, quiescence search
+  on the table score, the three groups above and the evaluation scale add up to
+  about 58 Elo at 20,000 nodes. At 100,000 nodes they gave +36.3 together (+22.6
+  to +50.1, 500 games): they hold, for less.
 - 2,230 games at 20,000 nodes a move gave 48 effects with a standard error of
   4.2 Elo each. 8,000 nodes had been too few: the engine reaches depth 7 with
   them, where singular extensions hardly start.
