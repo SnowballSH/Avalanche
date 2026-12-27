@@ -235,6 +235,20 @@ test "static fail high: halfway between beta and the evaluation, but beta next t
     }
 }
 
+test "table score: replaces the evaluation only on the side its bound speaks for, and never as a mate or tablebase score" {
+    const cases = [_]struct { flag: tt.Bound, score: i32, better: bool }{
+        .{ .flag = .Exact, .score = 10, .better = true },
+        .{ .flag = .Exact, .score = 90, .better = true },
+        .{ .flag = .Lower, .score = 90, .better = true },
+        .{ .flag = .Lower, .score = 10, .better = false },
+        .{ .flag = .Upper, .score = 10, .better = true },
+        .{ .flag = .Upper, .score = 90, .better = false },
+        .{ .flag = .Exact, .score = search.TB_WIN_SCORE, .better = false },
+        .{ .flag = .Upper, .score = -hce.MateScore + 5, .better = false },
+    };
+    for (cases) |case| try expectEqual(case.better, search.bounds_eval(case.flag, case.score, 50));
+}
+
 test "eval swing: a quiet move gains history if the evaluation rose for its side and loses it if it fell" {
     var f = try support.SearchFixture.init(types.DEFAULT_FEN);
     defer f.deinit();

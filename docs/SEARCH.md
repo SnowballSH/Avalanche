@@ -219,7 +219,11 @@
   term) and razoring compare against the TT score instead of the corrected
   static eval when the entry bounds the score on the useful side: an exact
   entry, a lower bound above the eval, or an upper bound below it. Mate and
-  tablebase scores are never used this way.
+  tablebase scores are never used this way (`bounds_eval`).
+- The stand-pat of quiescence uses the TT score by the same rule. It used to
+  look only at the evaluation, and probed the table after it had returned
+  because of it. +10 Elo (standard error 3) over 5,086 games of the
+  experiment in "Testing many changes at once".
 - The improving flag, the eval history, move-loop futility pruning and the
   ProbCut threshold keep the static eval, so they stay comparable from ply to
   ply.

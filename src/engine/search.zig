@@ -195,6 +195,17 @@ pub inline fn static_fail_high(beta: i32, eval: i32) i32 {
     return @divTrunc(beta + eval, 2);
 }
 
+/// Whether a table score with this bound says more about a position than its static evaluation does.
+pub inline fn bounds_eval(flag: tt.Bound, table_score: i32, eval: i32) bool {
+    if (@abs(table_score) >= SCORE_PLY_ADJ) return false;
+    return switch (flag) {
+        .Exact => true,
+        .Lower => table_score > eval,
+        .Upper => table_score < eval,
+        else => false,
+    };
+}
+
 pub inline fn is_prunable_quiet(move: types.Move, killers: [2]types.Move) bool {
     return !move.is_capture() and !move.is_promotion() and
         move.to_u16() != killers[0].to_u16() and move.to_u16() != killers[1].to_u16();
@@ -619,6 +630,18 @@ pub const Searcher = struct {
             return self.contempt_score();
         }
         return eval;
+    }
+
+    /// The score of a table entry as seen from the current ply.
+    inline fn table_score(self: *Searcher, entry: tt.Item) i32 {
+        const ply: i32 = @intCast(self.ply);
+        const score = if (entry.score > SCORE_PLY_ADJ and entry.score <= hce.MateScore)
+            entry.score - ply
+        else if (entry.score < -SCORE_PLY_ADJ and entry.score >= -hce.MateScore)
+            entry.score + ply
+        else
+            entry.score;
+        return self.tt_score(score, entry.flag);
     }
 
     inline fn tt_store_is_ambiguous(self: *Searcher, score: i32, flag: tt.Bound) bool {
@@ -1322,13 +1345,7 @@ pub const Searcher = struct {
 
         if (entry != null) {
             tthit = true;
-            tt_eval = entry.?.score;
-            if (tt_eval > SCORE_PLY_ADJ and tt_eval <= hce.MateScore) {
-                tt_eval -= @as(i32, @intCast(self.ply));
-            } else if (tt_eval < -SCORE_PLY_ADJ and tt_eval >= -hce.MateScore) {
-                tt_eval += @as(i32, @intCast(self.ply));
-            }
-            tt_eval = self.tt_score(tt_eval, entry.?.flag);
+            tt_eval = self.table_score(entry.?);
             hashmove = entry.?.bestmove;
             if (is_root and !self.is_root_excluded(hashmove)) {
                 self.best_move = hashmove;
@@ -1424,13 +1441,7 @@ pub const Searcher = struct {
         }
 
         if (!in_check and !on_pv and self.exclude_move[self.ply].to_u16() == 0) {
-            const tt_bounds_eval = tthit and @as(i32, @intCast(@abs(tt_eval))) < SCORE_PLY_ADJ and switch (entry.?.flag) {
-                .Exact => true,
-                .Lower => tt_eval > static_eval,
-                .Upper => tt_eval < static_eval,
-                else => false,
-            };
-            const eval: i32 = if (tt_bounds_eval) tt_eval else static_eval;
+            const eval: i32 = if (tthit and bounds_eval(entry.?.flag, tt_eval, static_eval)) tt_eval else static_eval;
 
             if (@as(i32, @intCast(@abs(beta))) < hce.MateScore - hce.MaxMate and depth <= parameters.RFPDepth) {
                 var n = @as(i32, @intCast(depth)) * parameters.RFPMultiplier;
@@ -1981,9 +1992,12 @@ pub const Searcher = struct {
 
         var best_score = -hce.MateScore + @as(i32, @intCast(self.ply));
         var raw_eval = best_score;
+        const entry = self.ttable.get(pos.hash);
+        const tt_eval: i32 = if (entry) |found| self.table_score(found) else 0;
         if (!in_check) {
             raw_eval = hce.evaluate_mode(pos, color, mode);
             best_score = self.corrected_eval(pos, color, raw_eval);
+            if (entry != null and bounds_eval(entry.?.flag, tt_eval, best_score)) best_score = tt_eval;
 
             if (best_score >= beta) {
                 return static_fail_high(beta, best_score);
@@ -1995,23 +2009,14 @@ pub const Searcher = struct {
 
         var hashmove = types.Move.empty();
         var best_move = types.Move.empty();
-        const entry = self.ttable.get(pos.hash);
 
         if (entry != null) {
             hashmove = entry.?.bestmove;
-            var tt_eval = entry.?.score;
-            if (tt_eval > SCORE_PLY_ADJ and tt_eval <= hce.MateScore) {
-                tt_eval -= @as(i32, @intCast(self.ply));
-            } else if (tt_eval < -SCORE_PLY_ADJ and tt_eval >= -hce.MateScore) {
-                tt_eval += @as(i32, @intCast(self.ply));
-            }
-            const scored = self.tt_score(tt_eval, entry.?.flag);
-            if (entry.?.flag == tt.Bound.Exact) {
-                return scored;
-            } else if (entry.?.flag == tt.Bound.Lower and scored >= beta) {
-                return scored;
-            } else if (entry.?.flag == tt.Bound.Upper and scored <= alpha) {
-                return scored;
+            switch (entry.?.flag) {
+                .Exact => return tt_eval,
+                .Lower => if (tt_eval >= beta) return tt_eval,
+                .Upper => if (tt_eval <= alpha) return tt_eval,
+                else => {},
             }
         }
 
