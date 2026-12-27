@@ -205,6 +205,25 @@ test "movegen: the capture generator finds the legal generator's king captures i
     try walk_random_games(0xC0DE_CAFE_F00D_0BAD_5EED, 40, 160, {}, expect_same_king_captures);
 }
 
+fn expect_threatened_squares(_: void, pos: *position.Position, _: []const types.Move) !void {
+    const us = pos.turn;
+    const them = us.invert();
+    const king = pos.piece_bitboards[types.Piece.new(us, .King).index()];
+    const occupied_without_king = (pos.all_pieces(.White) | pos.all_pieces(.Black)) ^ king;
+    for (0..types.N_SQUARES) |sq| {
+        const square: types.Square = @fromBackingInt(@intCast(sq));
+        const attackers = switch (them) {
+            .White => pos.attackers_from(.White, square, occupied_without_king),
+            .Black => pos.attackers_from(.Black, square, occupied_without_king),
+        };
+        try expectEqual(attackers != 0, pos.threatened >> @intCast(sq) & 1 != 0);
+    }
+}
+
+test "movegen: the legal generator leaves the squares the opponent attacks" {
+    try walk_random_games(0x7E57_A77A_C4ED_5EED, 20, 120, {}, expect_threatened_squares);
+}
+
 fn reference_material_draw(pos: *const position.Position) bool {
     const all = pos.all_pieces(.White) | pos.all_pieces(.Black);
     const kings = pos.piece_bitboards[types.Piece.WHITE_KING.index()] | pos.piece_bitboards[types.Piece.BLACK_KING.index()];

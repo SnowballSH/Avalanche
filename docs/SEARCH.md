@@ -151,6 +151,19 @@
 - The three tables share one bonus and gravity rule, so the sum that the
   divisor applies to spans about three times the range of one.
 
+## Quiet history
+
+- The main history of quiet moves is indexed by the side to move, the origin
+  square with a bit for whether the opponent attacks it, and the target square
+  with the same bit. Moving a piece out of an attack, or into one, is another
+  move than the same one made at leisure, and the two used to share an entry.
+- The attacked squares cost nothing: `generate_legal_moves` needs them for the
+  king's moves and leaves them in `Position.threatened`. `negamax` copies them
+  before it plays a move, because the search below writes its own.
+- The table holds `i16` entries (64 KiB) where it held `i32` ones (32 KiB
+  without the two bits).
+- 1,500 games at 8,000 nodes a move: +7.4 Elo (95% interval -3.3 to +18.1).
+
 ## Continuation history
 
 - `ContinuationHistory` is indexed by the piece and target square of an earlier

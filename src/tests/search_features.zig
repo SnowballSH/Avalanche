@@ -237,7 +237,7 @@ test "reset_heuristics: ageing halves the histories towards zero, keeps the corr
     s.pv[last_ply][search.MAX_PLY - 1] = move;
     s.pv_size[last_ply] = 1;
     s.counter_moves[1][63][63] = move;
-    s.history[1][63][63] = -7;
+    s.history[1][1][63][1][63] = -7;
     s.continuation[11][63][11][63] = 9;
     s.capture_history[11][63][5] = -5;
     s.pawn_correction[1][last_key] = 33;
@@ -249,14 +249,14 @@ test "reset_heuristics: ageing halves the histories towards zero, keeps the corr
     try expectEqual(types.Move.empty().to_u16(), s.pv[last_ply][search.MAX_PLY - 1].to_u16());
     try expectEqual(@as(usize, 0), s.pv_size[last_ply]);
     try expectEqual(types.Move.empty().to_u16(), s.counter_moves[1][63][63].to_u16());
-    try expectEqual(@as(i32, @divTrunc(-7, 2)), s.history[1][63][63]);
+    try expectEqual(@as(i16, @divTrunc(-7, 2)), s.history[1][1][63][1][63]);
     try expectEqual(@as(i16, @divTrunc(9, 2)), s.continuation[11][63][11][63]);
     try expectEqual(@as(i16, @divTrunc(-5, 2)), s.capture_history[11][63][5]);
     try expectEqual(@as(i16, 33), s.pawn_correction[1][last_key]);
     try expectEqual(@as(i16, -33), s.nonpawn_correction[1][1][last_key]);
 
     s.reset_heuristics(true);
-    try expectEqual(@as(i32, 0), s.history[1][63][63]);
+    try expectEqual(@as(i16, 0), s.history[1][1][63][1][63]);
     try expectEqual(@as(i16, 0), s.continuation[11][63][11][63]);
     try expectEqual(@as(i16, 0), s.capture_history[11][63][5]);
     try expectEqual(@as(i16, 0), s.pawn_correction[1][last_key]);

@@ -71,6 +71,8 @@ pub const Position = struct {
 
     checkers: types.Bitboard = 0,
     pinned: types.Bitboard = 0,
+    /// Squares the opponent attacks, as if the king to move were not in the way. Set by `generate_legal_moves`.
+    threatened: types.Bitboard = 0,
 
     castling: castling.Setup = .{},
     uci_chess960: bool = false,
@@ -752,6 +754,8 @@ pub const Position = struct {
         while (b1 != 0) {
             danger |= tables.get_attacks(types.PieceType.Rook, types.pop_lsb(&b1), all_bb ^ types.SquareIndexBB[our_king.index()]);
         }
+
+        self.threatened = danger;
 
         b1 = tables.get_attacks(types.PieceType.King, our_king, all_bb) & ~(us_bb | danger);
 

@@ -21,13 +21,13 @@ test "thread pool: grows, resets in parallel, shrinks and shuts down" {
     try expectEqual(@as(usize, 3), pool.count());
     for (0..3) |i| {
         try expectEqual(i, pool.worker(i).helper_index);
-        pool.worker(i).searcher.history[0][1][2] = 99;
+        pool.worker(i).searcher.history[0][0][1][0][2] = 99;
         pool.worker(i).searcher.has_searched = true;
     }
 
     pool.reset_heuristics();
     for (0..3) |i| {
-        try expectEqual(@as(i32, 0), pool.worker(i).searcher.history[0][1][2]);
+        try expectEqual(@as(i16, 0), pool.worker(i).searcher.history[0][0][1][0][2]);
         try std.testing.expect(!pool.worker(i).searcher.has_searched);
     }
 

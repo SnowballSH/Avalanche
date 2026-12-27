@@ -207,7 +207,7 @@ const SearchContext = struct {
     hashmove: types.Move,
     killers: [2]types.Move,
     counter_move: types.Move,
-    history: *const [64][64]i32,
+    history: *const search.QuietHistory,
     continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable,
     continuation_weights: [search.CONTINUATION_PLIES_AGO.len]i32,
 
@@ -274,7 +274,7 @@ const SearchContext = struct {
             return .{ .score = bonus + SORT_COUNTER_MOVE };
         }
 
-        var quiet_score = bonus + SORT_QUIET + self.history[move.from][move.to];
+        var quiet_score = bonus + SORT_QUIET + search.quiet_history_entry(self.history, pos.threatened, move).*;
         const piece = pos.mailbox[move.from].pure_index();
         for (self.continuations, self.continuation_weights) |continuation, weight| {
             const table = continuation orelse continue;

@@ -312,6 +312,15 @@ fn zero_or_halve(comptime Entry: type, table: anytype, comptime zero: bool) void
     }
 }
 
+/// Indexed by whether the opponent attacks the origin square, the origin, whether it attacks the target square, and the target.
+pub const QuietHistory = [2][64][2][64]i16;
+
+pub inline fn quiet_history_entry(history: anytype, threatened: types.Bitboard, move: types.Move) @TypeOf(&history[0][0][0][0]) {
+    const from_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.from)));
+    const to_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.to)));
+    return &history[from_threatened][move.from][to_threatened][move.to];
+}
+
 pub const Searcher = struct {
     shared: CrossThreadState align(std.atomic.cache_line) = .{},
 
@@ -345,7 +354,7 @@ pub const Searcher = struct {
     pv_size: [MAX_PLY + 1]usize = undefined,
 
     killer: [MAX_PLY + 1][2]types.Move = undefined,
-    history: [2][64][64]i32 = undefined,
+    history: [2]QuietHistory = undefined,
 
     counter_moves: [2][64][64]types.Move = undefined,
     continuation: *align(platform.large_memory.ALIGNMENT) ContinuationHistory,
@@ -442,6 +451,10 @@ pub const Searcher = struct {
         return self.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
     }
 
+    inline fn quiet_history(self: *Searcher, color: types.Color, threatened: types.Bitboard, move: types.Move) *i16 {
+        return quiet_history_entry(&self.history[@backingInt(color)], threatened, move);
+    }
+
     pub inline fn capture_history_entry(self: *Searcher, pos: *const position.Position, move: types.Move) *i16 {
         const victim = pos.mailbox[move.to];
         const victim_type = if (victim == types.Piece.NO_PIECE) types.PieceType.Pawn else victim.piece_type();
@@ -483,7 +496,7 @@ pub const Searcher = struct {
         @memset(&self.eval_history, 0);
         @memset(&self.raw_eval_history, 0);
 
-        zero_or_halve(i32, &self.history, total_reset);
+        zero_or_halve(i16, &self.history, total_reset);
         zero_or_halve(i16, self.continuation, total_reset);
         zero_or_halve(i16, &self.capture_history, total_reset);
         if (total_reset) {
@@ -1486,6 +1499,7 @@ pub const Searcher = struct {
         var movelist: types.MoveList = undefined;
         movelist.len = 0;
         pos.generate_legal_moves(color, &movelist);
+        const threatened = pos.threatened;
         if (is_root and (self.root_restricted or self.root_excluded_count > 0)) {
             self.filter_root_moves(&movelist);
         }
@@ -1565,7 +1579,7 @@ pub const Searcher = struct {
                     }
 
                     if (depth <= parameters.HistPruningDepth and
-                        self.history[@backingInt(color)][move.from][move.to] < -parameters.HistPruningMargin * @as(i32, @intCast(depth)))
+                        self.quiet_history(color, threatened, move).* < -parameters.HistPruningMargin * @as(i32, @intCast(depth)))
                     {
                         skip_quiet = true;
                     }
@@ -1672,7 +1686,7 @@ pub const Searcher = struct {
                         reduction -= parameters.LMRCheck;
                     }
 
-                    var lmr_history = self.history[@backingInt(color)][move.from][move.to];
+                    var lmr_history: i32 = self.quiet_history(color, threatened, move).*;
                     if (!is_capture and !is_null_or_singular) {
                         const moved_piece = self.moved_piece_history[self.ply - 1];
                         lmr_history += self.continuation_history(self.ply - 1, moved_piece, move, 0) + self.continuation_history(self.ply - 1, moved_piece, move, 1);
@@ -1772,12 +1786,9 @@ pub const Searcher = struct {
             const max_history: i32 = parameters.HistoryGravityMax;
             for (quiet_moves.items()) |m| {
                 const is_best = m.to_u16() == b;
-                const hist = self.history[@backingInt(color)][m.from][m.to] * adj;
-                if (is_best) {
-                    self.history[@backingInt(color)][m.from][m.to] += adj - @divTrunc(hist, max_history);
-                } else {
-                    self.history[@backingInt(color)][m.from][m.to] += -adj - @divTrunc(hist, max_history);
-                }
+                const history = self.quiet_history(color, threatened, m);
+                const hist = @as(i32, history.*) * adj;
+                history.* += @intCast((if (is_best) adj else -adj) - @divTrunc(hist, max_history));
 
                 if (!is_null_or_singular and self.ply >= 1) {
                     for (CONTINUATION_PLIES_AGO) |plies_ago| {
