@@ -236,6 +236,16 @@
 - The table is halved between searches and cleared on a new game, like the
   other histories.
 
+## Captures in quiescence search
+
+- Outside check, a capture is searched only if its exchange wins at
+  `-MovepickSEEMargin` (the hash move is taken to pass) and passes SEE at
+  `-QSSEEMargin`. The first move of the list used to be exempt: a position
+  whose captures all lose had the best of them searched in every quiescence
+  node, although standing pat was better.
+- 3,000 games at 8,000 nodes a move: +8.6 Elo (95% interval +0.7 to +16.4);
+  `bench` searches 17% fewer nodes.
+
 ## Quiet move pruning depth
 
 - The futility margin and the SEE threshold of quiet moves scale with
@@ -344,7 +354,7 @@ counts do not move.
   skip; no search runs between them, so the killers they would compare
   against are the ones the check used, and the loop ends. In
   `quiescence_search` outside check, a capture scored below the
-  winning-capture floor is skipped after the first pick. Picks come in
+  winning-capture floor is skipped. Picks come in
   non-increasing true score, so once one capture is below the floor every
   unpicked capture is too, and if only captures are left the loop ends.
 

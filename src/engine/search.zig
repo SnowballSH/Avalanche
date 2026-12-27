@@ -2008,7 +2008,7 @@ pub const Searcher = struct {
         while (picker.next()) |move| {
             const is_capture = move.is_capture();
 
-            if (!in_check and is_capture and picker.index() > 0) {
+            if (!in_check and is_capture) {
                 if (!picker.current_is_winning_capture()) {
                     if (only_captures(picker.unpicked())) {
                         break;
