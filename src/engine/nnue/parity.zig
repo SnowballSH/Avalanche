@@ -9,6 +9,7 @@ const hce = @import("../hce.zig");
 const bench = @import("../bench.zig");
 const arch = @import("arch.zig");
 const head_multi = @import("head_multi.zig");
+const neuron_order = @import("neuron_order.zig");
 
 pub const Net = weights.Network(.multi);
 
@@ -211,6 +212,8 @@ const USAGE =
     \\       nnue-random <out> [seed] [full] [sparse]
     \\                                       write a random multi-layer network (full = whole weight
     \\                                       range, sparse = few non-zero pairwise activations)
+    \\       nnue-reorder <net> <positions> <out>
+    \\                                       write the same network with its neurons ordered for speed
     \\       nnue-speed                      time this build's head on the bench positions
     \\
     \\positions: one FEN per line, optionally followed by "| <centipawns>", the
@@ -377,6 +380,67 @@ fn run_random(args: []const []const u8, out: *std.Io.Writer) !u8 {
     return 0;
 }
 
+const ORDER_SWAPS = 1_000_000;
+
+fn activations_of(net: *const Net, pos: *const position.Position) head_multi.Activations {
+    var own: arch.Accumulator align(64) = undefined;
+    var opp: arch.Accumulator align(64) = undefined;
+    accumulate(&net.layer_1, &net.layer_1_bias, pos, pos.turn, &own);
+    accumulate(&net.layer_1, &net.layer_1_bias, pos, pos.turn.invert(), &opp);
+    var activations: head_multi.Activations align(64) = undefined;
+    head_multi.activate(&own, &opp, &activations);
+    return activations;
+}
+
+fn run_reorder(args: []const []const u8, out: *std.Io.Writer) !u8 {
+    if (args.len != 3) {
+        try out.writeAll(USAGE);
+        return 1;
+    }
+    const allocator = platform.allocator;
+    const net = load(args[0]) catch |err| {
+        try out.print("nnue-reorder: cannot use '{s}' ({s}): docs/NNUE.md specifies the multi-layer file\n", .{ args[0], @errorName(err) });
+        return 1;
+    };
+    defer allocator.destroy(net);
+    var positions = Positions.read(args[1]) catch |err| {
+        try out.print("nnue-reorder: cannot read '{s}' ({s})\n", .{ args[1], @errorName(err) });
+        return 1;
+    };
+    defer positions.deinit();
+
+    var pos: position.Position = undefined;
+    pos.init();
+    defer pos.deinit();
+    var activity: neuron_order.Activity = try .init(allocator, positions.lines.items.len);
+    defer activity.deinit(allocator);
+    for (positions.lines.items) |line| {
+        pos.set_fen(line.fen);
+        activity.record(&activations_of(net, &pos));
+    }
+
+    var prng = std.Random.DefaultPrng.init(1);
+    const order = try neuron_order.find(&activity, allocator, prng.random(), ORDER_SWAPS);
+    const reordered = try allocator.create(Net);
+    defer allocator.destroy(reordered);
+    neuron_order.apply(net, &order, reordered);
+    for (positions.lines.items) |line| {
+        pos.set_fen(line.fen);
+        if (evaluate(net, &pos).integer == evaluate(reordered, &pos).integer) continue;
+        try out.print("nnue-reorder: the evaluation of '{s}' changed\n", .{line.fen});
+        return 1;
+    }
+    try std.Io.Dir.cwd().writeFile(platform.io, .{ .sub_path = args[2], .data = std.mem.asBytes(reordered) });
+    try out.print("nnue-reorder: wrote {s}; non-zero L1 blocks per position {d:.1} -> {d:.1} of {d}, {d} positions evaluated the same\n", .{
+        args[2],
+        activity.blocks_per_position(&neuron_order.unchanged),
+        activity.blocks_per_position(&order),
+        head_multi.L1_BLOCKS,
+        positions.lines.items.len,
+    });
+    return 0;
+}
+
 const SPEED_ROUNDS = 40_000;
 const STAGE_BATCH = 4;
 
@@ -481,7 +545,7 @@ fn run_speed(out: *std.Io.Writer) !u8 {
 }
 
 const COMMAND_PREFIX = "nnue-";
-const Command = enum { parity, random, speed };
+const Command = enum { parity, random, reorder, speed };
 
 fn parse_command(name: []const u8) ?Command {
     if (!std.mem.startsWith(u8, name, COMMAND_PREFIX)) return null;
@@ -496,6 +560,7 @@ pub fn execute(name: []const u8, args: []const []const u8, out: *std.Io.Writer) 
     const result = switch (command) {
         .parity => run_parity(args, out),
         .random => run_random(args, out),
+        .reorder => run_reorder(args, out),
         .speed => run_speed(out),
     };
     return result catch |err| {

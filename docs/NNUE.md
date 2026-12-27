@@ -643,6 +643,22 @@ the measurement that decided it:
   has not been timed on the M4. `smlal` serves the AArch64 processors without `sdot`.
 - **Unrolling the pairwise step four times**: 153.5 ns against 151 on the Neoverse N1.
 
+### Neuron order
+
+The first layer works on blocks of four activations and skips a block only if all four are zero. In
+Dianguang-5 about 97 of the 1024 activations are non-zero, but they fall into 83 of the 256 blocks:
+which neurons share a block is an accident of training. Exchanging two neuron pairs changes nothing
+in the evaluation as long as their feature weights, their biases and their first-layer weights move
+together, so the order is free, and the best one puts neurons that are active together into one block.
+
+`Avalanche nnue-reorder <net> <positions> <out>` (`src/engine/nnue/neuron_order.zig`) finds such an
+order: it records which neurons are active on the positions, fills the blocks greedily and then
+exchanges random pairs as long as that does not cost more. It writes the network only if every
+position still has the same evaluation. On 17,622 positions of the engine's own games it takes
+Dianguang-5 from 83.3 to 68.6 non-zero blocks; fitted on 14,097 of them, 83.0 to 68.5 on the others.
+On a Neoverse N1 the time per node falls by 1.9% (`bench` searches the same tree). Every net gains
+from it once, after training.
+
 ### Accumulator kernels
 
 What a `bench` run asks of the accumulators, counted at commit 870eeab: 13.84M frames and 12.57M
@@ -957,15 +973,18 @@ one.
 
 ## Parity
 
-Three commands of the engine binary, available in every build:
+Four commands of the engine binary, available in every build:
 
 ```
 Avalanche nnue-parity <net> [positions|bench] [verbose]
 Avalanche nnue-random <out> [seed] [full] [sparse]
+Avalanche nnue-reorder <net> <positions> <out>
 Avalanche nnue-speed
 ```
 
 Any other name that starts with `nnue-` prints the usage and exits with status 1.
+
+`nnue-reorder` is described under "Neuron order" above.
 
 `nnue-parity` reads a multi-layer file and, for each position (the bench positions by default),
 rebuilds both accumulators from the file and evaluates the head three ways:

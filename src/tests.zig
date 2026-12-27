@@ -50,6 +50,7 @@ test {
     _ = @import("tests/nnue_lazy.zig");
     _ = @import("engine/nnue/eval_cache.zig");
     _ = @import("engine/nnue/compact_rows.zig");
+    _ = @import("engine/nnue/neuron_order.zig");
     _ = @import("tests/movepick.zig");
 }
 
