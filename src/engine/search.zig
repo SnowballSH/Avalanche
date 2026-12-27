@@ -193,6 +193,13 @@ pub fn update_correction(entry: *i16, best_score: i32, static_eval: i32, depth: 
     entry.* = @intCast(value + bonus - @divTrunc(value * @as(i32, @intCast(@abs(bonus))), CORRHIST_LIMIT));
 }
 
+const FARTHEST_WINDOW_EDGE: i32 = 5000;
+
+/// An edge of the aspiration window beyond every evaluation, or one that a decided score has passed, is opened at once.
+fn widened_edge(edge: i32, score: i32, open: i32) i32 {
+    return if (is_tablebase_or_mate(score) or @abs(edge) > FARTHEST_WINDOW_EDGE) open else edge;
+}
+
 /// What a node returns that the static evaluation alone puts above beta: halfway, for the evaluation was not searched.
 /// See docs/SEARCH.md, "Score of a static fail high".
 pub inline fn static_fail_high(beta: i32, eval: i32) i32 {
@@ -961,9 +968,9 @@ pub const Searcher = struct {
 
             if (score <= alpha) {
                 beta = @divTrunc(alpha + beta, 2);
-                alpha = @max(alpha - delta, -hce.MateScore);
+                alpha = widened_edge(alpha - delta, score, -hce.MateScore);
             } else if (score >= beta) {
-                beta = @min(beta + delta, hce.MateScore);
+                beta = widened_edge(beta + delta, score, hce.MateScore);
                 if (depth > 1 and (tdepth < 4 or depth > tdepth - 4)) {
                     depth -= 1;
                 }
@@ -2158,6 +2165,17 @@ const InfoLineCase = struct {
 
 /// 42 without pieces on the board, in the units of the win-rate model: 42 * 700 / 860.
 const BARE_KINGS_42 = 34;
+
+test "aspiration window: an edge is opened by a decided score or beyond every evaluation" {
+    try std.testing.expectEqual(@as(i32, -112), widened_edge(-112, -150, -hce.MateScore));
+    try std.testing.expectEqual(@as(i32, 112), widened_edge(112, 150, hce.MateScore));
+    for ([_]i32{ hce.MateScore - 9, TB_WIN_SCORE - 9 }) |decided| {
+        try std.testing.expectEqual(-hce.MateScore, widened_edge(288, -decided, -hce.MateScore));
+        try std.testing.expectEqual(hce.MateScore, widened_edge(-288, decided, hce.MateScore));
+    }
+    try std.testing.expectEqual(-hce.MateScore, widened_edge(-FARTHEST_WINDOW_EDGE - 1, -900, -hce.MateScore));
+    try std.testing.expectEqual(hce.MateScore, widened_edge(FARTHEST_WINDOW_EDGE + 1, 900, hce.MateScore));
+}
 
 test "info line: a score is shown in the units of the win-rate model, a mate and a tablebase win as they are" {
     const pos = try std.testing.allocator.create(position.Position);

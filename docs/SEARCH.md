@@ -100,6 +100,17 @@
   less time (2.7% to 13.6%); to depth 13, 2.7% fewer nodes (-8.8% to +3.8%). Not
   measured in games.
 
+## Aspiration window
+
+- An edge of the window that a score has left moves by a distance that grows by
+  `AspirationDeltaPercent` each time. On the way from an ordinary score to a
+  mate it passes scores that no position has, and a search that ends there
+  reports one (`score cp -179354 lowerbound`). So the edge is opened at once if
+  the score is a mate or a tablebase result, or if it would lie beyond 5,000.
+- Of 299 endings with up to seven pieces, searched for 100,000 nodes, one ended
+  on such a score before and none does now. Mates are not found sooner: the same
+  24 in 783 positions, in 1.08 times the nodes (95% interval 0.94 to 1.25).
+
 ## An iteration that is cut off
 
 - When a limit ends an iteration, the move that last raised alpha at the root in
