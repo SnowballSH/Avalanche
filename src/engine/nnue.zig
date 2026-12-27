@@ -98,6 +98,8 @@ fn feature_row(
 const UPDATE_LANES: usize = 32;
 const REFRESH_LANES: usize = 32;
 
+const LINE_BYTES = 64;
+
 const Perspective = [weights.HIDDEN_SIZE]i16;
 
 const Lanes = @Vector(UPDATE_LANES, i16);
@@ -105,6 +107,8 @@ const RefreshLanes = @Vector(REFRESH_LANES, i16);
 
 const WideRows = struct {
     const Row = *const [weights.HIDDEN_SIZE]i16;
+    const LINE_LANES = LINE_BYTES / @sizeOf(i16);
+    const ROW_LINES = weights.HIDDEN_SIZE / LINE_LANES;
 
     layer_1: *const @FieldType(weights.NNUEWeights, "layer_1"),
 
@@ -126,6 +130,9 @@ const WideRows = struct {
 
 const CompactRows = struct {
     const Row = *const [weights.HIDDEN_SIZE]i8;
+    const LINE_LANES = LINE_BYTES / @sizeOf(i8);
+    /// One more than the weights take: the corrections start there.
+    const ROW_LINES = weights.HIDDEN_SIZE / LINE_LANES + 1;
 
     rows: @typeInfo(@TypeOf(weights.compact)).optional.child,
 
@@ -178,14 +185,27 @@ fn refresh_rows(cached: *align(64) Perspective, dst: *align(64) Perspective, add
     }
 }
 
+/// How far a rebuild fetches its rows ahead of the sums, in cache lines. See docs/NNUE.md, "Refresh loop".
+const LINES_AHEAD = 4;
+
+inline fn prefetch_line(comptime Source: type, rows: anytype, line: usize) void {
+    if (line >= Source.ROW_LINES) return;
+    inline for (rows) |group| {
+        for (group) |row| @prefetch(@as([*]const u8, @ptrCast(row)) + line * LINE_BYTES, .{});
+    }
+}
+
 inline fn refresh_rows_of(source: anytype, cached: *align(64) Perspective, dst: *align(64) Perspective, add_rows: []const usize, sub_rows: []const usize) void {
     const Source = @TypeOf(source);
     var add_pointers: [64]Source.Row = undefined;
     var sub_pointers: [64]Source.Row = undefined;
     for (add_pointers[0..add_rows.len], add_rows) |*pointer, row| pointer.* = source.at(row);
     for (sub_pointers[0..sub_rows.len], sub_rows) |*pointer, row| pointer.* = source.at(row);
+    const rows = .{ add_pointers[0..add_rows.len], sub_pointers[0..sub_rows.len] };
+    inline for (0..LINES_AHEAD) |line| prefetch_line(Source, rows, line);
     var i: usize = 0;
     while (i < weights.HIDDEN_SIZE) : (i += REFRESH_LANES) {
+        if (i % Source.LINE_LANES == 0) prefetch_line(Source, rows, i / Source.LINE_LANES + LINES_AHEAD);
         var lanes: RefreshLanes = cached[i..][0..REFRESH_LANES].*;
         // Summed and subtracted once: LLVM miscompiles a row-by-row subtraction here (docs/NNUE.md, "Refresh loop").
         var removed: RefreshLanes = @splat(0);

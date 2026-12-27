@@ -209,7 +209,16 @@ the same nodes: 181 positions from fast games to depth 12, both binaries at once
 again with the cores exchanged. A binary against itself differs by 1.2% in that test. `bench`, two
 rounds of the same kind, had shown +11.8% and +16.0%. The x86-64 paths have been compiled, not timed.
 
-**Refresh loop.** The rebuild sums the removed rows with additions and subtracts that sum once,
+**Refresh loop.** A rebuild applies 6.8 rows on average (`bench`, 11 updates to one rebuild), and they are
+the rows of a king bucket that is seldom visited: a row took more than twice as long as in an update. A
+row is too short for the hardware prefetcher to be of much help, so the loop fetches every row
+`LINES_AHEAD` cache lines ahead of the sums. On a Neoverse N1 a rebuild takes 20% less time with it, a node of the search 1.6%.
+The x86-64 build has been compiled, not timed.
+Fetching whole rows at once gains nothing. The same in an update, whose rows are in the caches more
+often, takes 3% off the updates and nothing measurable off the search. Keeping several accumulators for each king bucket and starting from the
+nearest was counted and not written: two save 0.8 of the 6.8 rows, four save 1.4.
+
+The rebuild sums the removed rows with additions and subtracts that sum once,
 instead of subtracting row by row. With Zig 0.17.0 (LLVM 22) and an Apple CPU model, a loop of
 unknown length that subtracts into a vector is unrolled into four partial sums that are then
 combined with the wrong sign, so the row-by-row form gives wrong accumulators in `fast` builds
