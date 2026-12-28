@@ -3,12 +3,15 @@ const platform = @import("../platform.zig");
 const types = @import("../chess/types.zig");
 const position = @import("../chess/position.zig");
 const hce = @import("../engine/hce.zig");
+const large_memory = @import("../platform/large_memory.zig");
 const weights = @import("../engine/weights.zig");
 const bench = @import("../engine/bench.zig");
 const options = @import("../engine/uci/options.zig");
 const arch = @import("../engine/nnue/arch.zig");
 const head_single = @import("../engine/nnue/head_single.zig");
 const head_multi = @import("../engine/nnue/head_multi.zig");
+const compact_rows = @import("../engine/nnue/compact_rows.zig");
+const neuron_order = @import("../engine/nnue/neuron_order.zig");
 const parity = @import("../engine/nnue/parity.zig");
 const support = @import("support.zig");
 const expect = std.testing.expect;
@@ -175,7 +178,8 @@ test "multi head: the SIMD comparisons cover the intrinsic paths" {
     if (head_multi.L1_PATH == .portable or head_multi.PAIRWISE_PATH == .portable) return error.SkipZigTest;
 }
 
-test "multi head: the prepared L2 weights are the file's, in pairs" {
+test "multi head: the prepared L2 weights are the file's" {
+    if (head_multi.L2_PATH == .wide) return error.SkipZigTest;
     var prng = std.Random.DefaultPrng.init(0x5eed_0009);
     const head = try std.testing.allocator.create(head_multi.Weights);
     defer std.testing.allocator.destroy(head);
@@ -184,11 +188,15 @@ test "multi head: the prepared L2 weights are the file's, in pairs" {
     const prepared: head_multi.Prepared = .init(head, 5);
     try expectEqual(@as(head_multi.L1Shift, 5), prepared.l1_shift);
     for (0..arch.OUTPUT_SIZE) |bucket| {
-        for (0..head_multi.L1_SIZE) |j| {
+        for (0..head_multi.L2_INPUTS) |input| {
             for (0..head_multi.L2_SIZE) |o| {
-                const pair = prepared.l2_pairs[bucket][j][o];
-                try expectEqual(head.l2_weights[bucket][j][o], @as(i32, pair[0]));
-                try expectEqual(head.l2_weights[bucket][head_multi.L1_SIZE + j][o], @as(i32, pair[1]));
+                const weight: i32 = switch (head_multi.L2_PATH) {
+                    .pairs => prepared.l2[bucket][input % head_multi.L1_SIZE][o][input / head_multi.L1_SIZE],
+                    .split => prepared.l2[bucket][o / 16][input / 4].weight(o % 16, input % 4),
+                    .long => prepared.l2[bucket][input][o],
+                    .wide => unreachable,
+                };
+                try expectEqual(head.l2_weights[bucket][input][o], weight);
             }
         }
     }
@@ -485,6 +493,26 @@ fn random_network(seed: u64, range: parity.RandomRange) !*parity.Net {
     return net;
 }
 
+test "multi net: another order of the neurons moves weights and changes no evaluation" {
+    support.init_tables();
+    const net = try random_network(0x5eed_0008, .trained_magnitude);
+    defer std.testing.allocator.destroy(net);
+    const reordered = try std.testing.allocator.create(parity.Net);
+    defer std.testing.allocator.destroy(reordered);
+    var order = neuron_order.unchanged;
+    var prng = std.Random.DefaultPrng.init(0x5eed_0009);
+    prng.random().shuffle(u16, &order);
+    neuron_order.apply(net, &order, reordered);
+    try std.testing.expect(!std.mem.eql(i16, &net.layer_1, &reordered.layer_1));
+
+    const pos = try support.new_position();
+    defer support.destroy_position(pos);
+    for (bench.FENS) |fen| {
+        pos.set_fen(fen);
+        try expectEqual(parity.evaluate(net, pos).integer, parity.evaluate(reordered, pos).integer);
+    }
+}
+
 test "multi net: a file in the documented layout round-trips" {
     if (weights.NUM_INPUT_BUCKETS != 16) return error.SkipZigTest;
     support.init_tables();
@@ -672,6 +700,52 @@ test "multi net: incremental accumulators equal a rebuild after every move of ra
                     }
                 }
             }
+        }
+    }
+}
+
+fn set_wide_weights_of_every_row(net: *parity.Net, per_row: usize, values: []const i16) void {
+    const spacing = 21;
+    comptime std.debug.assert(spacing % 2 == 1 and std.math.isPowerOfTwo(arch.HIDDEN_SIZE));
+    for (0..weights.INPUT_SIZE) |row| {
+        for (0..per_row) |i| {
+            const column = (row + i * spacing) % arch.HIDDEN_SIZE;
+            net.layer_1[row * arch.HIDDEN_SIZE + column] = values[(row + i) % values.len];
+        }
+    }
+}
+
+test "multi net: networks whose rows can and cannot be compact follow each other and evaluate like a scalar rebuild" {
+    if (weights.HEAD != .multi) return error.SkipZigTest;
+    support.init_tables();
+    const net = try random_network(0x5eed_0006, .trained_magnitude);
+    defer std.testing.allocator.destroy(net);
+    defer weights.load(weights.EMBEDDED_NAME) catch unreachable;
+    const pos = try support.new_position();
+    defer support.destroy_position(pos);
+    var prng = std.Random.DefaultPrng.init(0x5eed_0007);
+
+    const beyond_i8 = [_]i16{ 128, -129, 1000, std.math.maxInt(i16), std.math.minInt(i16) };
+    const plies = 40;
+    var bytes_with_table: usize = 0;
+    for ([_]usize{ compact_rows.MAX_CORRECTIONS, compact_rows.MAX_CORRECTIONS + 1, compact_rows.MAX_CORRECTIONS }) |per_row| {
+        set_wide_weights_of_every_row(net, compact_rows.MAX_CORRECTIONS + 1, &.{0});
+        set_wide_weights_of_every_row(net, per_row, &beyond_i8);
+        try weights.install(std.mem.asBytes(net));
+        try expectEqual(per_row <= compact_rows.MAX_CORRECTIONS, weights.compact != null);
+        if (weights.compact != null) {
+            bytes_with_table = large_memory.live_bytes();
+        } else {
+            try std.testing.expect(bytes_with_table - large_memory.live_bytes() >= weights.INPUT_SIZE * @sizeOf(compact_rows.CompactRow));
+        }
+
+        pos.set_fen(types.KIWIPETE_FEN);
+        try expect_accumulators_rebuilt(pos);
+        for (0..plies) |_| {
+            const moves = pos.legal_moves();
+            if (moves.len == 0) break;
+            support.play(pos, moves.items()[prng.random().uintLessThan(usize, moves.len)]);
+            try expect_accumulators_rebuilt(pos);
         }
     }
 }

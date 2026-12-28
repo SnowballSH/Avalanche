@@ -92,12 +92,13 @@ ended with status 1 or 2. The output file is created exclusively and is never ov
 On success the only stdout output is one JSON line:
 
 ```json
-{"positions":2154,"games":19,"white_wins":8,"draws":5,"black_wins":6,"discarded_games":2,"seconds":1.44,"seed":1,"raw_eval":false}
+{"positions":2154,"games":19,"white_wins":8,"draws":5,"black_wins":6,"discarded_games":2,"seconds":1.44,"seed":1,"network_scale":860,"raw_eval":false}
 ```
 
 The banner and per-thread progress go to stderr. `positions` counts `(move, score)` pairs, i.e. positions before
 training filters. `games` counts written games and `discarded_games` the ones that were played but left nothing in
-the file. `raw_eval` is always present and repeats the `raweval` option.
+the file. `raw_eval` is always present and repeats the `raweval` option. `network_scale` is the scale of the recorded
+scores in 1024ths of the network's output, 1024 with `raweval=true` (see [Raw evaluation](#raw-evaluation)).
 
 ## Openings
 
@@ -126,18 +127,23 @@ loader (`src/engine/datagen/book.zig`).
 ## Raw evaluation
 
 The engine post-processes the network output before the search sees it: a division by 8 for drawish material, a
-scaling by `(700 + phase_material / 32 - 5 * fifty) / 1024`, and contempt. With the default `raweval=false` the
-recorded scores carry those transformations, so a network trained on them learns the scaled values and the engine
-then scales its output a second time at inference. `raweval=true` generates labels on the network's own scale: the
+scaling by `(860 - 5 * fifty) / 1024`, and contempt. With the default `raweval=false` the recorded scores carry
+those transformations, so a network trained on them learns the scaled values and the engine then scales its
+output a second time at inference. `raweval=true` generates labels on the network's own scale: the
 datagen searches use the network output as is, and contempt is forced to 0. Positions the network is not used for
 (no pawns and at most a rook or two minor pieces in total) keep the hand-crafted evaluation with its usual
 corrections in both modes.
 
 Nothing is rescaled to compensate: the adjudication thresholds, the opening rejection threshold (600 cp), the
 bulletformat recording window and the stored scores all operate on raw-scale scores, which are larger in magnitude
-than scaled ones (by about 1024/900 with full material and more as material comes off or the fifty-move counter
-grows). Datasets generated with and without `raweval=true` therefore label the same position differently and must
-not be mixed blindly; tell them apart by the `raw_eval` field of the summary line and the `Eval:` banner line.
+than scaled ones (by about 1024/860, and more as the fifty-move counter grows). Datasets generated with and
+without `raweval=true` therefore label the same position differently and must not be mixed blindly; tell them apart
+by the `Eval:` line of the settings that `scripts/datagen.sh` keeps next to a file, or by the summary line.
+
+Up to version 5.0.0 the scale was `(700 + phase_material / 32 - 5 * fifty) / 1024`. Scaled datasets of those
+versions label the same position up to 6% higher at the start of a game and up to 19% lower without pieces. The files
+do not tell the two apart. The `Eval:` line does, which named no scale then, and so does the summary line, which had
+no `network_scale`. Raw datasets are not affected. The adjudication thresholds were not changed with the scale.
 
 The search itself is not retuned, so raw-eval searches behave a little differently. Pruning margins and the
 correction-history limits are fixed centipawn amounts and are therefore relatively tighter against the larger raw
@@ -219,7 +225,8 @@ bulletformat). The engine has no time limit of its own, so a duration ends the r
 duration of 0 the run lasts until `positions=` is reached or it is interrupted. Files from runs that were killed
 either way fall under the rule in [Output](#output): validate them before use. The script exits with the engine's
 status and counts only the expiry of the duration as success, so a rejected option or a failed worker fails the
-script.
+script. A run that is ended by a signal prints no summary line, so the script keeps the engine's settings, with the
+scale of the scores, in `<output file>.txt`; `prepare_data.sh` moves that file along with the data.
 
 `scripts/datagen_a_lot.sh` starts many `datagen.sh` workers from the schedule in `scripts/datagen_a_lot.json`; its
 `--help` describes the file and the command-line overrides. It exits non-zero when any worker did.
@@ -326,7 +333,7 @@ louder or quieter, which mis-measures it in an SPRT. Measure the candidate again
 Avalanche netscale net=<candidate.nnue> ref=<reference.nnue> positions=<file.epd> [limit=<n>]
 ```
 
-then give the candidate `EvalScale=<eval_scale>` in the SPRT (the reference keeps the default 1000).
+then give the candidate `EvalScale=<eval_scale>` in the SPRT (the reference keeps its default).
 
 Both networks are evaluated by the build that runs the tool, so both must have its architecture (`-Dhead`, see
 [NNUE.md](NNUE.md)): the default build compares multi-layer networks, and to compare two single-layer networks,
@@ -346,8 +353,9 @@ candidate_mean_abs`) and `eval_scale` (`factor` in permille, rounded). When `eva
 500–2000 range the line is still printed, with a warning and exit code 1. Exit code 2 means bad options.
 
 `EvalScale` multiplies the network output as it enters the static evaluation (`raw * EvalScale / 1000`, truncated),
-so the post-scaling, correction history and the hash table all see the scaled value; the default is an exact
-identity. The network file is never rewritten: the output weights of a single-layer network are small integers (at
+so the post-scaling, correction history and the hash table all see the scaled value; 1000, the default for
+Dianguang-5, is an exact identity. A network that was tested with another value becomes the default network together
+with that value (`DEFAULT_EVAL_SCALE` in `src/engine/hce.zig`). The network file is never rewritten: the output weights of a single-layer network are small integers (at
 most 127 in magnitude), so re-rounding them adds eval noise of about 10 cp RMS per position that a mean cannot show,
 and a network whose weights already sit at the 127 clip, as Dianguang-1's do, could not be scaled up at all. Datagen and
 `netscale` run at the default scale and record the unscaled output.

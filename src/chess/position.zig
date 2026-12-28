@@ -71,6 +71,9 @@ pub const Position = struct {
 
     checkers: types.Bitboard = 0,
     pinned: types.Bitboard = 0,
+    /// Squares the opponent attacks, as if the king to move were not in the way. Set by `generate_legal_moves`;
+    /// `generate_q_moves`, whose few quiet moves are not worth it, sets it to none.
+    threatened: types.Bitboard = 0,
 
     castling: castling.Setup = .{},
     uci_chess960: bool = false,
@@ -375,15 +378,6 @@ pub const Position = struct {
         return val;
     }
 
-    pub inline fn phase_material(self: *const Position) i32 {
-        var val: i32 = 0;
-        val += see.SeeWeight[1] * types.popcount(self.piece_bitboards[types.Piece.WHITE_KNIGHT.index()] | self.piece_bitboards[types.Piece.BLACK_KNIGHT.index()]);
-        val += see.SeeWeight[2] * types.popcount(self.piece_bitboards[types.Piece.WHITE_BISHOP.index()] | self.piece_bitboards[types.Piece.BLACK_BISHOP.index()]);
-        val += see.SeeWeight[3] * types.popcount(self.piece_bitboards[types.Piece.WHITE_ROOK.index()] | self.piece_bitboards[types.Piece.BLACK_ROOK.index()]);
-        val += see.SeeWeight[4] * types.popcount(self.piece_bitboards[types.Piece.WHITE_QUEEN.index()] | self.piece_bitboards[types.Piece.BLACK_QUEEN.index()]);
-        return val;
-    }
-
     pub inline fn prefetch_key_after(self: *const Position, move: types.Move) u64 {
         const from = move.from;
         const to = move.to;
@@ -586,7 +580,7 @@ pub const Position = struct {
         self.history[self.game_ply] = undo;
         self.hash ^= state_key;
 
-        self.evaluator.nnue_evaluator.commit(self, color, pt == types.PieceType.King);
+        self.evaluator.nnue_evaluator.commit(self, color, pt == types.PieceType.King, undo.king_attackers != 0);
 
         if (comptime builtin.mode == .debug) {
             std.debug.assert(self.pawn_hash == self.compute_pawn_hash());
@@ -752,6 +746,8 @@ pub const Position = struct {
         while (b1 != 0) {
             danger |= tables.get_attacks(types.PieceType.Rook, types.pop_lsb(&b1), all_bb ^ types.SquareIndexBB[our_king.index()]);
         }
+
+        self.threatened = danger;
 
         b1 = tables.get_attacks(types.PieceType.King, our_king, all_bb) & ~(us_bb | danger);
 
@@ -1006,6 +1002,8 @@ pub const Position = struct {
         const rel_north = if (color == types.Color.White) types.Direction.North else types.Direction.South;
         const rel_northwest = if (color == types.Color.White) types.Direction.NorthWest else types.Direction.SouthEast;
         const rel_northeast = if (color == types.Color.White) types.Direction.NorthEast else types.Direction.SouthWest;
+
+        self.threatened = 0;
 
         const occupied_without_king = all_bb ^ types.SquareIndexBB[our_king.index()];
         b1 = tables.get_attacks(types.PieceType.King, our_king, all_bb) & them_bb;

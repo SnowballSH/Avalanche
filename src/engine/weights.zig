@@ -8,6 +8,7 @@ const NNUE_SOURCE = @embedFile("nnue");
 pub const arch = @import("nnue/arch.zig");
 pub const head_single = @import("nnue/head_single.zig");
 pub const head_multi = @import("nnue/head_multi.zig");
+const compact_rows = @import("nnue/compact_rows.zig");
 
 pub const NUM_INPUT_BUCKETS: usize = build_options.input_buckets;
 
@@ -145,8 +146,30 @@ pub var prepared: switch (HEAD) {
 
 pub var generation: u32 = 0;
 
+const FEATURE_ROWS = INPUT_SIZE;
+const CompactRows = [FEATURE_ROWS]compact_rows.CompactRow;
+
+var compact_block: ?*align(large_memory.ALIGNMENT) CompactRows = null;
+
+/// The feature weights of `MODEL` in compact form, or null where only the wide form can be used.
+pub var compact: ?*const CompactRows = null;
+
+fn prepare_compact_rows() void {
+    if (comptime platform.is_wasm) return;
+    compact = null;
+    const block = compact_block orelse large_memory.create(CompactRows, "network") catch platform.fatal("out of memory: network", .{});
+    compact_block = block;
+    if (compact_rows.encode_all(block, &MODEL.layer_1)) {
+        compact = block;
+    } else {
+        large_memory.destroy(CompactRows, block);
+        compact_block = null;
+    }
+}
+
 fn prepare() void {
     generation +%= 1;
+    prepare_compact_rows();
     if (HEAD == .multi) prepared = .init(&MODEL.head, l1_shift(&MODEL.header));
 }
 

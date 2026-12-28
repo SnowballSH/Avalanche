@@ -44,10 +44,12 @@ else
   echo "      git commit -m \"<description>\" -m \"Bench: $NODES\""
 fi
 
-CHECKSUM="$("$BIN" nnue-speed | sed -n 's/.*(checksum \([0-9]*\)).*/\1/p')"
+SPEED="$("$BIN" nnue-speed)"
+CHECKSUM="$(sed -n 's/.*(checksum \([0-9]*\)).*/\1/p' <<< "$SPEED")"
 if [ -z "${CHECKSUM:-}" ]; then
   echo "ERROR: could not parse a checksum from the nnue-speed output" >&2
   exit 1
 fi
 printf '%s\n' "$CHECKSUM" > "$CHECKSUM_FILE"
 echo "==> $CHECKSUM_FILE: $CHECKSUM"
+echo "==> $(grep -o 'compact feature rows: .*' <<< "$SPEED")"

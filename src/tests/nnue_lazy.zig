@@ -19,7 +19,7 @@ const FENS = [_][]const u8{
 
 fn frame_is_computed(pos: *const position.Position) bool {
     const evaluator = &pos.evaluator.nnue_evaluator;
-    const computed = evaluator.storage.?.states[evaluator.depth].computed;
+    const computed = evaluator.storage.?.stack.states[evaluator.depth].computed;
     return computed[0] and computed[1];
 }
 
@@ -123,6 +123,29 @@ test "lazy accumulators: a replayed line stays a record until it is needed, then
             }
         }
     }
+}
+
+test "lazy accumulators: a rebuild below a king move leaves the accumulators of the parent" {
+    if (comptime nnue.weights.NUM_INPUT_BUCKETS == 1) return error.SkipZigTest;
+    support.init_tables();
+    const pos = try support.new_position();
+    defer support.destroy_position(pos);
+    const reference = try support.new_position();
+    defer support.destroy_position(reference);
+
+    const line = [_][]const u8{ "e1e2", "e8e7", "d4e5" };
+    pos.set_fen("4k3/8/8/4p3/3P4/8/8/4K3 w - - 0 1");
+    try evaluate_line_into_cache(pos, &line);
+    var played: [line.len]types.Move = undefined;
+    for (line, &played) |text, *move| move.* = try support.play_uci(pos, text);
+    try expect_matches_rebuild(pos, reference);
+
+    support.undo(pos, played[2]);
+    try std.testing.expect(frame_is_computed(pos));
+    try expect_matches_rebuild(pos, reference);
+    support.undo(pos, played[1]);
+    try std.testing.expect(!frame_is_computed(pos));
+    try expect_matches_rebuild(pos, reference);
 }
 
 test "lazy accumulators: a null move on a frame that is still a record is evaluated from that frame" {

@@ -30,6 +30,59 @@ pub fn init_lmr() void {
     }
 }
 
+const IterationResult = struct {
+    /// Iterations in a row that kept the best move.
+    stability: usize,
+    /// The part of the nodes that went into the best move, null while it says too little.
+    best_move_share: ?f32,
+    previous_score: i32,
+    score: i32,
+};
+
+/// Factors on the time planned for the move.
+const TimeFactors = struct { soft_limit: f32, reserve: f32 };
+
+fn percent(value: i32) f32 {
+    return @as(f32, @floatFromInt(value)) / 100.0;
+}
+
+fn time_factors(iteration: IterationResult) TimeFactors {
+    var factor = @max(
+        percent(parameters.TmStabilityMin),
+        percent(parameters.TmStabilityBase) - percent(parameters.TmStabilityMultiplier) * @as(f32, @floatFromInt(iteration.stability)),
+    );
+    if (iteration.best_move_share) |share| {
+        factor *= std.math.clamp(
+            (percent(parameters.NodeTmBase) - share) * percent(parameters.NodeTmMultiplier),
+            percent(parameters.NodeTmMin),
+            percent(parameters.NodeTmMax),
+        );
+    }
+    const falls = iteration.previous_score - iteration.score > parameters.TmScoreDropThreshold;
+    return .{ .soft_limit = if (falls) factor * percent(parameters.TmScoreDropMultiplier) else factor, .reserve = factor };
+}
+
+test "time: only a score that falls by more than the threshold earns more time, and only at the soft limit" {
+    const threshold = parameters.TmScoreDropThreshold;
+    const steady = time_factors(.{ .stability = 3, .best_move_share = 0.5, .previous_score = 50, .score = 50 });
+    try std.testing.expectEqual(steady.reserve, steady.soft_limit);
+
+    const falling = time_factors(.{ .stability = 3, .best_move_share = 0.5, .previous_score = 50, .score = 50 - threshold - 1 });
+    try std.testing.expect(falling.soft_limit > steady.soft_limit);
+    try std.testing.expectEqual(steady.reserve, falling.reserve);
+
+    for ([_][2]i32{ .{ 50, 50 - threshold }, .{ 50, 50 + threshold + 1 }, .{ -hce.MateScore, 0 } }) |scores| {
+        const previous_score, const score = scores;
+        try std.testing.expectEqual(steady, time_factors(.{ .stability = 3, .best_move_share = 0.5, .previous_score = previous_score, .score = score }));
+    }
+}
+
+test "time: a best move that stays and takes most of the nodes gets less time" {
+    const steady = time_factors(.{ .stability = 3, .best_move_share = 0.5, .previous_score = 0, .score = 0 });
+    try std.testing.expect(time_factors(.{ .stability = 0, .best_move_share = 0.5, .previous_score = 0, .score = 0 }).reserve > steady.reserve);
+    try std.testing.expect(time_factors(.{ .stability = 3, .best_move_share = 0.9, .previous_score = 0, .score = 0 }).reserve < steady.reserve);
+}
+
 inline fn reserve_next_iteration(
     elapsed_ms: u64,
     max_millis: u64,
@@ -127,8 +180,13 @@ pub fn uci_centipawns(score: i32) i32 {
     return if (score > 0) TB_UCI_SCORE - plies_to_win else plies_to_win - TB_UCI_SCORE;
 }
 
+fn shown_score(pos: *const position.Position, score: i32) i32 {
+    if (wdl_model.SCORE_UNITS == .search or is_tablebase_or_mate(score)) return score;
+    return std.math.clamp(hce.in_win_rate_model_units(pos, score), 1 - TB_SCORE_FLOOR, TB_SCORE_FLOOR - 1);
+}
+
 fn print_line(w: *std.Io.Writer, pos: *const position.Position, line: *const RootLine, multipv: usize, bound: ScoreBound, stats: InfoStats) void {
-    const score = line.score;
+    const score = shown_score(pos, line.score);
     w.print("info depth {} seldepth {} multipv {} score ", .{ line.depth, line.seldepth, multipv }) catch {};
     if (hce.is_near_mate(score)) {
         w.print("mate {}", .{mate_distance(score) * @as(i32, if (score > 0) 1 else -1)}) catch {};
@@ -175,6 +233,31 @@ pub fn update_correction(entry: *i16, best_score: i32, static_eval: i32, depth: 
     entry.* = @intCast(value + bonus - @divTrunc(value * @as(i32, @intCast(@abs(bonus))), CORRHIST_LIMIT));
 }
 
+const FARTHEST_WINDOW_EDGE: i32 = 5000;
+
+/// An edge of the aspiration window beyond every evaluation, or one that a decided score has passed, is opened at once.
+fn widened_edge(edge: i32, score: i32, open: i32) i32 {
+    return if (is_tablebase_or_mate(score) or @abs(edge) > FARTHEST_WINDOW_EDGE) open else edge;
+}
+
+/// What a node returns that the static evaluation alone puts above beta: halfway, for the evaluation was not searched.
+/// See docs/SEARCH.md, "Score of a static fail high".
+pub inline fn static_fail_high(beta: i32, eval: i32) i32 {
+    if (is_tablebase_or_mate(beta) or is_tablebase_or_mate(eval)) return beta;
+    return @divTrunc(beta + eval, 2);
+}
+
+/// Whether a table score with this bound says more about a position than its static evaluation does.
+pub inline fn bounds_eval(flag: tt.Bound, table_score: i32, eval: i32) bool {
+    if (@abs(table_score) >= SCORE_PLY_ADJ) return false;
+    return switch (flag) {
+        .Exact => true,
+        .Lower => table_score > eval,
+        .Upper => table_score < eval,
+        else => false,
+    };
+}
+
 pub inline fn is_prunable_quiet(move: types.Move, killers: [2]types.Move) bool {
     return !move.is_capture() and !move.is_promotion() and
         move.to_u16() != killers[0].to_u16() and move.to_u16() != killers[1].to_u16();
@@ -214,7 +297,7 @@ pub const NodeType = enum {
 
 pub const MAX_THREADS = 512;
 const STOP_CHECK_INTERVAL = 16;
-const LIMIT_CHECK_INTERVAL = 1024;
+pub const LIMIT_CHECK_INTERVAL = 1024;
 
 comptime {
     if (LIMIT_CHECK_INTERVAL % STOP_CHECK_INTERVAL != 0) {
@@ -265,7 +348,21 @@ pub fn shutdown_helpers() void {
     helper_pool.deinit();
 }
 
-pub const ContinuationHistory = [12][64][64][64]i16;
+pub const PieceToHistory = [types.N_PIECE_KINDS][types.N_SQUARES]i16;
+pub const ContinuationHistory = [types.N_PIECE_KINDS][types.N_SQUARES]PieceToHistory;
+const PAWN_HISTORY_SIZE = 512;
+
+/// The histories that order quiet moves, in one block because they are read at random at every node.
+pub const MoveHistories = struct {
+    main: [types.N_COLORS]QuietHistory,
+    by_pawns: [PAWN_HISTORY_SIZE]PieceToHistory,
+    continuation: ContinuationHistory,
+
+    comptime {
+        if (@sizeOf(MoveHistories) > HUGE_PAGE) @compileError("the move histories no longer fit one huge page");
+    }
+};
+const HUGE_PAGE = 2 << 20;
 pub const CONTINUATION_PLIES_AGO = [_]usize{ 0, 1, 3 };
 
 pub const CrossThreadState = struct {
@@ -298,6 +395,19 @@ fn zero_or_halve(comptime Entry: type, table: anytype, comptime zero: bool) void
     }
 }
 
+/// Indexed by whether the opponent attacks the origin square, the origin, whether it attacks the target square, and the target.
+pub const QuietHistory = [2][64][2][64]i16;
+
+pub inline fn quiet_history_entry(history: anytype, threatened: types.Bitboard, move: types.Move) @TypeOf(&history[0][0][0][0]) {
+    const from_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.from)));
+    const to_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.to)));
+    return &history[from_threatened][move.from][to_threatened][move.to];
+}
+
+inline fn add_with_gravity(entry: *i16, bonus: i32) void {
+    entry.* += @intCast(bonus - @divTrunc(@as(i32, entry.*) * @as(i32, @intCast(@abs(bonus))), parameters.HistoryGravityMax));
+}
+
 pub const Searcher = struct {
     shared: CrossThreadState align(std.atomic.cache_line) = .{},
 
@@ -305,7 +415,6 @@ pub const Searcher = struct {
     max_millis: u64 = 0,
     ideal_time: u64 = 0,
     force_thinking: bool = false,
-    iterative_deepening_depth: usize = 0,
     timer: types.Timer = undefined,
 
     soft_max_nodes: ?u64 = null,
@@ -322,6 +431,12 @@ pub const Searcher = struct {
 
     hash_history: KeyHistory = undefined,
     eval_history: [MAX_PLY]i32 = undefined,
+    /// `Position.threatened` at the node of each ply.
+    threatened_history: [MAX_PLY]types.Bitboard = undefined,
+    /// Plies by which the search of the node at each ply was reduced, 0 if it is a full search.
+    reduction_history: [MAX_PLY + 1]i32 = @splat(0),
+    /// Beta cutoffs at each ply since the node two plies above began its moves.
+    cutoff_count: [MAX_PLY + 3]u8 = @splat(0),
     raw_eval_history: [MAX_PLY]i32 = undefined,
     move_history: [MAX_PLY]types.Move = undefined,
     moved_piece_history: [MAX_PLY]types.Piece = undefined,
@@ -331,10 +446,9 @@ pub const Searcher = struct {
     pv_size: [MAX_PLY + 1]usize = undefined,
 
     killer: [MAX_PLY + 1][2]types.Move = undefined,
-    history: [2][64][64]i32 = undefined,
 
     counter_moves: [2][64][64]types.Move = undefined,
-    continuation: *align(platform.large_memory.ALIGNMENT) ContinuationHistory,
+    move_histories: *align(platform.large_memory.ALIGNMENT) MoveHistories,
     capture_history: [12][64][6]i16 = undefined,
     pawn_correction: [2][CORRHIST_SIZE]i16 = undefined,
     nonpawn_correction: [2][2][CORRHIST_SIZE]i16 = undefined,
@@ -366,9 +480,15 @@ pub const Searcher = struct {
     root_excluded_count: usize = 0,
     lines: [MAX_MULTI_PV]RootLine = undefined,
     line_count: usize = 0,
+    root_improvement: RootLine = .{},
+    root_improved: bool = false,
+    /// What the best move of the last iteration scored in this one, null until it has been searched.
+    previous_best_score: ?i32 = null,
+    exact_scores_only: bool = false,
     ponder_move: types.Move = types.Move.empty(),
     info_out: ?*std.Io.Writer = null,
-    reported_depth: usize = 0,
+    /// Of the main thread the same for all windows of an iteration, of a helper that of its job.
+    iteration_depth: usize = 0,
     rng: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     rng_seeded: bool = false,
 
@@ -376,7 +496,7 @@ pub const Searcher = struct {
         const board = platform.allocator.create(position.Position) catch platform.fatal("out of memory: root position of a searcher", .{});
         board.init();
         self.* = .{
-            .continuation = platform.large_memory.create(ContinuationHistory, "search") catch platform.fatal("out of memory: continuation history", .{}),
+            .move_histories = platform.large_memory.create(MoveHistories, "search") catch platform.fatal("out of memory: move histories", .{}),
             .root_board = board,
         };
         self.hash_history = KeyHistory.init(platform.allocator, position.HISTORY_CAPACITY) catch platform.fatal("out of memory: key history of a searcher", .{});
@@ -391,7 +511,7 @@ pub const Searcher = struct {
 
     pub fn deinit(self: *Searcher) void {
         self.hash_history.deinit(platform.allocator);
-        platform.large_memory.destroy(ContinuationHistory, self.continuation);
+        platform.large_memory.destroy(MoveHistories, self.move_histories);
         self.root_board.deinit();
         platform.allocator.destroy(self.root_board);
     }
@@ -408,6 +528,18 @@ pub const Searcher = struct {
         return &self.nonpawn_correction[@backingInt(color)][@backingInt(key_color)][@as(usize, @intCast(pos.nonpawn_hash[@backingInt(key_color)] % CORRHIST_SIZE))];
     }
 
+    inline fn prefetch_child(self: *const Searcher, pos: *const position.Position, move: types.Move) void {
+        const key = pos.prefetch_key_after(move);
+        self.ttable.prefetch(key);
+        pos.evaluator.nnue_evaluator.prefetch_evaluation(key);
+    }
+
+    inline fn prefetch_corrections(self: *Searcher, pos: *const position.Position, comptime color: types.Color) void {
+        @prefetch(self.pawn_correction_entry(pos, color), .{});
+        @prefetch(self.nonpawn_correction_entry(pos, color, .White), .{});
+        @prefetch(self.nonpawn_correction_entry(pos, color, .Black), .{});
+    }
+
     inline fn corrected_eval(self: *Searcher, pos: *const position.Position, comptime color: types.Color, raw_eval: i32) i32 {
         const correction = weighted_correction(
             self.pawn_correction_entry(pos, color).*,
@@ -417,11 +549,69 @@ pub const Searcher = struct {
         return std.math.clamp(raw_eval + correction, -SCORE_PLY_ADJ + 1, SCORE_PLY_ADJ - 1);
     }
 
-    inline fn continuation_history(self: *const Searcher, ply: u32, move: types.Move, comptime plies_ago: u32) i32 {
+    inline fn continuation_history(self: *const Searcher, ply: u32, piece: types.Piece, move: types.Move, comptime plies_ago: u32) i32 {
         if (ply < plies_ago + 1) return 0;
         const prev = self.move_history[ply - plies_ago - 1];
         if (prev.to_u16() == 0) return 0;
-        return self.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][move.from][move.to];
+        return self.move_histories.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
+    }
+
+    pub inline fn pawn_history_of(self: *Searcher, pos: *const position.Position) *PieceToHistory {
+        return &self.move_histories.by_pawns[@as(usize, @intCast(pos.pawn_hash % PAWN_HISTORY_SIZE))];
+    }
+
+    inline fn quiet_history(self: *Searcher, color: types.Color, threatened: types.Bitboard, move: types.Move) *i16 {
+        return quiet_history_entry(&self.move_histories.main[@backingInt(color)], threatened, move);
+    }
+
+    /// The opponent's quiet move is judged by what it did to the static evaluation, whatever the search of this node finds.
+    pub fn credit_eval_swing(self: *Searcher, mover: types.Color, static_eval: i32) void {
+        const move_ply = self.ply - 1;
+        const move = self.move_history[move_ply];
+        const eval_before = self.eval_history[move_ply];
+        const was_in_check = eval_before <= -hce.MateScore + MAX_PLY;
+        if (move.to_u16() == 0 or move.is_capture() or move.is_promotion() or was_in_check) return;
+
+        const mover_loss = static_eval + eval_before;
+        const bonus = std.math.clamp(parameters.EvalSwingOffset - parameters.EvalSwingMultiplier * mover_loss, -parameters.EvalSwingMax, parameters.EvalSwingMax);
+        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), bonus);
+    }
+
+    /// The opponent's quiet move has no answer that reaches alpha.
+    pub fn credit_unanswered_move(self: *Searcher, mover: types.Color, bonus: i32) void {
+        const move_ply = self.ply - 1;
+        const move = self.move_history[move_ply];
+        if (move.to_u16() == 0 or move.is_capture() or move.is_promotion()) return;
+
+        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), bonus);
+        const piece = self.moved_piece_history[move_ply].pure_index();
+        for (CONTINUATION_PLIES_AGO) |plies_ago| {
+            if (move_ply < plies_ago + 1) break;
+            const earlier_ply = move_ply - plies_ago - 1;
+            const earlier = self.move_history[earlier_ply];
+            if (earlier.to_u16() == 0) continue;
+            add_with_gravity(&self.move_histories.continuation[self.moved_piece_history[earlier_ply].pure_index()][earlier.to][piece][move.to], bonus);
+        }
+    }
+
+    /// By how many plies a move is extended whose alternatives all stay below the singular window by `shortfall`. More than
+    /// one ply makes the line longer than planned, so a line that has reached the depth of the iteration gets one at most.
+    pub fn singular_extension(self: *const Searcher, shortfall: i32, is_capture: bool) i32 {
+        if (self.ply >= self.iteration_depth or shortfall <= parameters.SEDoubleMargin) return 1;
+        return if (!is_capture and shortfall > parameters.SETripleMargin) 3 else 2;
+    }
+
+    /// A late move was searched at reduced depth on the assumption that it is bad for its side. The static evaluation
+    /// after it, compared with the one before, says whether that was right.
+    pub fn depth_in_hindsight(self: *Searcher, depth: usize, static_eval: i32, in_check: bool) usize {
+        const reduction = self.reduction_history[self.ply];
+        // The searches a node starts at its own ply are not the reduced one.
+        self.reduction_history[self.ply] = 0;
+        if (in_check or reduction < 2) return depth;
+        const mover_loss = static_eval + self.eval_history[self.ply - 1];
+        if (reduction >= 3 and mover_loss <= 0) return depth + 1;
+        if (depth >= 2 and mover_loss > parameters.HindsightMargin) return depth - 1;
+        return depth;
     }
 
     pub inline fn capture_history_entry(self: *Searcher, pos: *const position.Position, move: types.Move) *i16 {
@@ -464,9 +654,12 @@ pub const Searcher = struct {
         @memset(&self.moved_piece_history, types.Piece.NO_PIECE);
         @memset(&self.eval_history, 0);
         @memset(&self.raw_eval_history, 0);
+        @memset(&self.reduction_history, 0);
+        @memset(&self.cutoff_count, 0);
 
-        zero_or_halve(i32, &self.history, total_reset);
-        zero_or_halve(i16, self.continuation, total_reset);
+        zero_or_halve(i16, &self.move_histories.main, total_reset);
+        zero_or_halve(i16, &self.move_histories.by_pawns, total_reset);
+        zero_or_halve(i16, &self.move_histories.continuation, total_reset);
         zero_or_halve(i16, &self.capture_history, total_reset);
         if (total_reset) {
             @memset(table_entries(i16, &self.pawn_correction), 0);
@@ -517,7 +710,7 @@ pub const Searcher = struct {
 
     inline fn soft_limit_reached(self: *Searcher, factor: f32) bool {
         if (self.thread_id != 0) return false;
-        if (self.iterative_deepening_depth <= self.min_depth) return false;
+        if (self.iteration_depth <= self.min_depth) return false;
         if (self.soft_max_nodes) |limit| {
             if (self.total_nodes() >= limit) return true;
         }
@@ -533,6 +726,18 @@ pub const Searcher = struct {
             return self.contempt_score();
         }
         return eval;
+    }
+
+    /// The score of a table entry as seen from the current ply.
+    inline fn table_score(self: *Searcher, entry: tt.Item) i32 {
+        const ply: i32 = @intCast(self.ply);
+        const score = if (entry.score > SCORE_PLY_ADJ and entry.score <= hce.MateScore)
+            entry.score - ply
+        else if (entry.score < -SCORE_PLY_ADJ and entry.score >= -hce.MateScore)
+            entry.score + ply
+        else
+            entry.score;
+        return self.tt_score(score, entry.flag);
     }
 
     inline fn tt_store_is_ambiguous(self: *Searcher, score: i32, flag: tt.Bound) bool {
@@ -669,9 +874,13 @@ pub const Searcher = struct {
             }
             self.root_excluded_count = 0;
             if (interrupted) {
-                if (pv_index == 0) break :outer;
                 // Lines not re-searched at this depth carry incomparable scores.
-                self.line_count = pv_index;
+                if (pv_index > 0) {
+                    self.line_count = pv_index;
+                } else if (pv_target == 1 and self.improves_on_the_previous_best()) {
+                    self.lines[0] = self.root_improvement;
+                    self.line_count = 1;
+                } else break :outer;
             }
             self.sort_lines();
 
@@ -690,7 +899,7 @@ pub const Searcher = struct {
             }
 
             if (!self.silent_output) {
-                self.report_iteration(out, pos, self.collect_stats());
+                self.report_iteration(out, pos, if (interrupted and pv_index == 0) .lower else .exact, self.collect_stats());
             }
 
             if (interrupted) break;
@@ -699,33 +908,18 @@ pub const Searcher = struct {
                 if (score > 0 and is_mate_score and mate_distance(score) <= moves) break;
             }
 
-            var factor: f32 = @max(
-                @as(f32, @floatFromInt(parameters.TmStabilityMin)) / 100.0,
-                @as(f32, @floatFromInt(parameters.TmStabilityBase)) / 100.0 -
-                    (@as(f32, @floatFromInt(parameters.TmStabilityMultiplier)) / 100.0) * @as(f32, @floatFromInt(stability)),
-            );
-
-            if (score - prev_score > parameters.TmScoreJumpThreshold) {
-                factor *= @as(f32, @floatFromInt(parameters.TmScoreJumpMultiplier)) / 100.0;
-            }
-
-            if (tdepth >= parameters.NodeTmDepth and self.shared.nodes > 0) {
-                const bm_nodes = self.node_spent_table[bm.from][bm.to];
-                const frac = @as(f32, @floatFromInt(bm_nodes)) / @as(f32, @floatFromInt(self.shared.nodes));
-                const node_base = @as(f32, @floatFromInt(parameters.NodeTmBase)) / 100.0;
-                const node_mult = @as(f32, @floatFromInt(parameters.NodeTmMultiplier)) / 100.0;
-                const node_scale = std.math.clamp(
-                    (node_base - frac) * node_mult,
-                    @as(f32, @floatFromInt(parameters.NodeTmMin)) / 100.0,
-                    @as(f32, @floatFromInt(parameters.NodeTmMax)) / 100.0,
-                );
-                factor *= node_scale;
-            }
+            const share_is_known = tdepth >= parameters.NodeTmDepth and self.shared.nodes > 0;
+            const factors = time_factors(.{
+                .stability = stability,
+                .best_move_share = if (share_is_known) @as(f32, @floatFromInt(self.node_spent_table[bm.from][bm.to])) / @as(f32, @floatFromInt(self.shared.nodes)) else null,
+                .previous_score = prev_score,
+                .score = score,
+            });
 
             const elapsed_ms = self.timer.read() / std.time.ns_per_ms;
             const iteration_cost = @max(@as(u64, 1), elapsed_ms -| previous_iteration_end_ms);
             const iteration_nodes = @max(@as(u64, 1), self.shared.nodes -| previous_iteration_nodes);
-            const normal_stop = self.stop_requested() or self.soft_limit_reached(factor);
+            const normal_stop = self.stop_requested() or self.soft_limit_reached(factors.soft_limit);
             const score_delta: i32 = @intCast(@abs(score - prev_score));
             const reserve_stop = !normal_stop and self.uses_clock() and self.ideal_time < self.max_millis and
                 reserve_next_iteration(
@@ -734,7 +928,7 @@ pub const Searcher = struct {
                     tdepth,
                     stability,
                     score_delta,
-                    factor,
+                    factors.reserve,
                     iteration_cost,
                     previous_iteration_cost,
                     iteration_nodes,
@@ -787,10 +981,21 @@ pub const Searcher = struct {
         return score;
     }
 
+    pub fn improves_on_the_previous_best(self: *const Searcher) bool {
+        const score_to_match = self.previous_best_score orelse return false;
+        return self.root_improved and self.root_improvement.score >= score_to_match and !self.exact_scores_only;
+    }
+
+    pub fn withdraw_root_improvement(self: *Searcher) void {
+        self.root_improved = false;
+        self.previous_best_score = null;
+    }
+
     fn search_root_line(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, tdepth: usize, previous_score: i32) ?i32 {
         self.ply = 0;
         self.seldepth = 0;
-        self.reported_depth = tdepth;
+        self.iteration_depth = tdepth;
+        self.withdraw_root_improvement();
 
         var alpha = -hce.MateScore;
         var beta = hce.MateScore;
@@ -813,7 +1018,6 @@ pub const Searcher = struct {
                 alpha = -hce.MateScore;
                 beta = hce.MateScore;
             }
-            self.iterative_deepening_depth = @max(self.iterative_deepening_depth, depth);
             if (platform.has_threads and depth > 1) {
                 self.helpers(pos, color, mode, depth, alpha, beta);
             }
@@ -826,6 +1030,7 @@ pub const Searcher = struct {
                 self.stop_helpers();
             }
 
+            if (!self.time_stop and score <= alpha) self.withdraw_root_improvement();
             if (self.time_stop or self.stop_requested() or self.hard_limit_reached()) {
                 return null;
             }
@@ -836,9 +1041,9 @@ pub const Searcher = struct {
 
             if (score <= alpha) {
                 beta = @divTrunc(alpha + beta, 2);
-                alpha = @max(alpha - delta, -hce.MateScore);
+                alpha = widened_edge(alpha - delta, score, -hce.MateScore);
             } else if (score >= beta) {
-                beta = @min(beta + delta, hce.MateScore);
+                beta = widened_edge(beta + delta, score, hce.MateScore);
                 if (depth > 1 and (tdepth < 4 or depth > tdepth - 4)) {
                     depth -= 1;
                 }
@@ -882,9 +1087,9 @@ pub const Searcher = struct {
         };
     }
 
-    fn report_iteration(self: *const Searcher, w: *std.Io.Writer, pos: *const position.Position, stats: InfoStats) void {
+    fn report_iteration(self: *const Searcher, w: *std.Io.Writer, pos: *const position.Position, bound: ScoreBound, stats: InfoStats) void {
         for (self.lines[0..@min(self.line_count, self.multi_pv)], 1..) |*line, multipv| {
-            print_line(w, pos, line, multipv, .exact, stats);
+            print_line(w, pos, line, multipv, bound, stats);
         }
     }
 
@@ -1141,6 +1346,7 @@ pub const Searcher = struct {
         self.best_move = types.Move.empty();
         self.timer = types.Timer.start();
         self.force_thinking = true;
+        self.iteration_depth = depth;
         self.ply = 0;
         self.seldepth = 0;
 
@@ -1174,14 +1380,12 @@ pub const Searcher = struct {
         const is_root = node == NodeType.Root;
         const on_pv: bool = node != NodeType.NonPV;
 
+        self.prefetch_corrections(pos, color);
+
         const in_check = pos.in_check(color);
 
         if (self.ply == MAX_PLY) {
             return if (in_check) self.contempt_score() else hce.evaluate_mode(pos, color, mode);
-        }
-
-        if (in_check) {
-            depth += 1;
         }
 
         if (!is_root) {
@@ -1207,10 +1411,12 @@ pub const Searcher = struct {
 
         const repetition_ply = self.hash_history.items.len -| self.root_history_len;
         const upcoming_draw = self.contempt_score();
+        var alpha_to_beat = initial_alpha;
         if (!is_root and alpha < upcoming_draw and
             cuckoo.has_upcoming_repetition(pos, self.hash_history.items, @as(u32, @intCast(repetition_ply))))
         {
             alpha = upcoming_draw;
+            alpha_to_beat = alpha;
             if (alpha >= beta) {
                 return alpha;
             }
@@ -1223,13 +1429,7 @@ pub const Searcher = struct {
 
         if (entry != null) {
             tthit = true;
-            tt_eval = entry.?.score;
-            if (tt_eval > SCORE_PLY_ADJ and tt_eval <= hce.MateScore) {
-                tt_eval -= @as(i32, @intCast(self.ply));
-            } else if (tt_eval < -SCORE_PLY_ADJ and tt_eval >= -hce.MateScore) {
-                tt_eval += @as(i32, @intCast(self.ply));
-            }
-            tt_eval = self.tt_score(tt_eval, entry.?.flag);
+            tt_eval = self.table_score(entry.?);
             hashmove = entry.?.bestmove;
             if (is_root and !self.is_root_excluded(hashmove)) {
                 self.best_move = hashmove;
@@ -1306,33 +1506,32 @@ pub const Searcher = struct {
         self.eval_history[self.ply] = static_eval;
         self.raw_eval_history[self.ply] = raw_eval;
 
+        depth = self.depth_in_hindsight(depth, static_eval, in_check);
+
         const improving = !in_check and self.ply >= 2 and static_eval > self.eval_history[self.ply - 2];
+        const tt_was_pv = tthit and entry.?.was_pv != 0;
 
         const has_non_pawns = pos.has_non_pawns_color(color);
 
-        const last_move = if (self.ply > 0) self.move_history[self.ply - 1] else types.Move.empty();
-        const last_last_last_move = if (self.ply > 2) self.move_history[self.ply - 3] else types.Move.empty();
+        if (!in_check and !is_null_or_singular and self.ply >= 1) {
+            self.credit_eval_swing(opp_color, static_eval);
+        }
 
-        if (depth >= parameters.IIRDepth and !in_check and !tthit and self.exclude_move[self.ply].to_u16() == 0 and (on_pv or cutnode)) {
+        const entry_is_shallow = !tthit or @as(usize, entry.?.depth) + parameters.IIRTTDepthMargin < depth;
+        if (depth >= parameters.IIRDepth and !in_check and entry_is_shallow and self.exclude_move[self.ply].to_u16() == 0 and (on_pv or cutnode)) {
             depth -= 1;
         }
 
         if (!in_check and !on_pv and self.exclude_move[self.ply].to_u16() == 0) {
-            const tt_bounds_eval = tthit and @as(i32, @intCast(@abs(tt_eval))) < SCORE_PLY_ADJ and switch (entry.?.flag) {
-                .Exact => true,
-                .Lower => tt_eval > static_eval,
-                .Upper => tt_eval < static_eval,
-                else => false,
-            };
-            const eval: i32 = if (tt_bounds_eval) tt_eval else static_eval;
+            const eval: i32 = if (tthit and bounds_eval(entry.?.flag, tt_eval, static_eval)) tt_eval else static_eval;
 
-            if (@as(i32, @intCast(@abs(beta))) < hce.MateScore - hce.MaxMate and depth <= parameters.RFPDepth) {
+            if (@as(i32, @intCast(@abs(beta))) < hce.MateScore - hce.MaxMate and depth <= parameters.RFPDepth and !tt_was_pv) {
                 var n = @as(i32, @intCast(depth)) * parameters.RFPMultiplier;
                 if (improving) {
                     n -= parameters.RFPImprovingDeduction;
                 }
                 if (eval - n >= beta) {
-                    return beta;
+                    return static_fail_high(beta, eval);
                 }
             }
 
@@ -1397,7 +1596,8 @@ pub const Searcher = struct {
                 if (!(tthit and entry.?.depth >= depth -| parameters.ProbCutTTDepthMargin and
                     tt_eval < probcut_beta))
                 {
-                    var pc_movelist: types.MoveList = .{};
+                    var pc_movelist: types.MoveList = undefined;
+                    pc_movelist.len = 0;
                     pos.generate_q_moves(color, &pc_movelist);
 
                     for (pc_movelist.items()) |move| {
@@ -1452,16 +1652,22 @@ pub const Searcher = struct {
             }
         }
 
-        var movelist: types.MoveList = .{};
+        var movelist: types.MoveList = undefined;
+        movelist.len = 0;
         pos.generate_legal_moves(color, &movelist);
+        const threatened = pos.threatened;
+        self.threatened_history[self.ply] = threatened;
         if (is_root and (self.root_restricted or self.root_excluded_count > 0)) {
             self.filter_root_moves(&movelist);
         }
 
-        var quiet_moves: types.MoveList = .{};
-        var capture_moves: types.MoveList = .{};
+        var quiet_moves: types.MoveList = undefined;
+        quiet_moves.len = 0;
+        var capture_moves: types.MoveList = undefined;
+        capture_moves.len = 0;
 
         self.killer[self.ply + 1][0] = types.Move.empty();
+        self.cutoff_count[self.ply + 2] = 0;
         self.killer[self.ply + 1][1] = types.Move.empty();
 
         if (movelist.len == 0) {
@@ -1507,7 +1713,10 @@ pub const Searcher = struct {
                 continue;
             }
 
-            if (!is_root and index > 1 and !in_check and !on_pv and has_non_pawns) {
+            self.prefetch_child(pos, move);
+
+            const escapes_mate = best_score > -hce.MateScore + hce.MaxMate;
+            if (!is_root and index > 1 and !in_check and escapes_mate and has_non_pawns) {
                 const lmr_depth: i32 = @max(@as(i32, @intCast(depth)) - 1 - QuietLMR[@min(depth, 63)][@min(index, 63)], 0);
 
                 if (!is_important and depth <= parameters.SEEPruningDepth) {
@@ -1531,7 +1740,7 @@ pub const Searcher = struct {
                     }
 
                     if (depth <= parameters.HistPruningDepth and
-                        self.history[@backingInt(color)][move.from][move.to] < -parameters.HistPruningMargin * @as(i32, @intCast(depth)))
+                        self.quiet_history(color, threatened, move).* < -parameters.HistPruningMargin * @as(i32, @intCast(depth)))
                     {
                         skip_quiet = true;
                     }
@@ -1547,7 +1756,7 @@ pub const Searcher = struct {
 
             legals += 1;
             if (is_root and self.reports_live_info()) {
-                self.report_current_move(pos, move, legals, self.reported_depth);
+                self.report_current_move(pos, move, legals, self.iteration_depth);
             }
 
             var extension: i32 = 0;
@@ -1555,7 +1764,7 @@ pub const Searcher = struct {
             // zig fmt: off
             if (self.ply > 0
                 and !is_root
-                and self.ply < depth * 2
+                and self.ply < self.iteration_depth * 2
                 and depth >= parameters.SEDepth
                 and tthit
                 and entry.?.flag != tt.Bound.Upper
@@ -1571,13 +1780,7 @@ pub const Searcher = struct {
                 const singular_score = self.negamax(pos, color, mode, (depth - 1) / 2, singular_beta - 1, singular_beta, true, NodeType.NonPV, cutnode);
                 self.exclude_move[self.ply] = types.Move.empty();
                 if (singular_score < singular_beta) {
-                    extension = 1;
-                    if (singular_score < singular_beta - parameters.SEDoubleMargin) {
-                        extension = 2;
-                        if (!move.is_capture() and singular_score < singular_beta - parameters.SETripleMargin) {
-                            extension = 3;
-                        }
-                    }
+                    extension = self.singular_extension(singular_beta - singular_score, move.is_capture());
                 } else if (singular_beta >= beta) {
                     return singular_beta;
                 } else if (tt_eval >= beta) {
@@ -1585,17 +1788,12 @@ pub const Searcher = struct {
                 } else if (cutnode) {
                     extension = -parameters.SECutnodeReduction;
                 }
-            } else if (on_pv and !is_root and self.ply < depth * 2) {
-                if (is_capture and ((last_move.is_capture() and move.to == last_move.to) or (last_last_last_move.is_capture() and move.to == last_last_last_move.to))) {
-                    extension = 1;
-                }
             }
 
-            const new_depth = @as(usize, @intCast(@as(i32, @intCast(depth)) + extension - 1));
+            const settled = on_pv and !is_root and alpha > initial_alpha and best_move.to_u16() != 0 and depth > 2 and depth < 12;
+            const new_depth = @as(usize, @intCast(@as(i32, @intCast(depth)) + extension - 1 - @intFromBool(settled)));
 
             const nodes_before = self.shared.nodes;
-
-            self.ttable.prefetch(pos.prefetch_key_after(move));
 
             const is_winning_capture = is_capture and picker.current_is_winning_capture();
 
@@ -1634,19 +1832,34 @@ pub const Searcher = struct {
                         reduction -= parameters.LMRTTDepth;
                     }
 
+                    if (self.cutoff_count[self.ply] > parameters.LMRCutoffCount) {
+                        reduction += 1;
+                    }
+
+                    if (!is_capture and hashmove.is_capture()) {
+                        reduction += parameters.LMRHashCapture;
+                    }
+
                     if (pos.in_check(opp_color)) {
                         reduction -= parameters.LMRCheck;
                     }
 
-                    var lmr_history = self.history[@backingInt(color)][move.from][move.to];
+                    if (@abs(static_eval - raw_eval) > parameters.LMRCorrectionMargin) {
+                        reduction -= 1;
+                    }
+
+                    var lmr_history: i32 = self.quiet_history(color, threatened, move).*;
                     if (!is_capture and !is_null_or_singular) {
-                        lmr_history += self.continuation_history(self.ply - 1, move, 0) + self.continuation_history(self.ply - 1, move, 1);
+                        const moved_piece = self.moved_piece_history[self.ply - 1];
+                        lmr_history += self.continuation_history(self.ply - 1, moved_piece, move, 0) + self.continuation_history(self.ply - 1, moved_piece, move, 1);
                     }
                     reduction -= @divTrunc(lmr_history, parameters.LMRHistoryDivisor);
 
                     const rd: usize = @as(usize, @intCast(std.math.clamp(@as(i32, @intCast(new_depth)) - reduction, 1, new_depth + 1)));
 
+                    self.reduction_history[self.ply] = @as(i32, @intCast(new_depth)) - @as(i32, @intCast(rd));
                     score = -self.negamax(pos, opp_color, mode, rd, -alpha - 1, -alpha, false, NodeType.NonPV, true);
+                    self.reduction_history[self.ply] = 0;
 
                     do_full_search = score > alpha and rd < new_depth;
                 }
@@ -1678,9 +1891,13 @@ pub const Searcher = struct {
                 return 0;
             }
 
+            if (is_root) {
+                if (self.line_count > 0 and move.to_u16() == self.lines[0].pv[0].to_u16()) self.previous_best_score = score;
+                if (self.root_improved and score <= alpha and move.to_u16() == self.root_improvement.pv[0].to_u16()) self.root_improved = false;
+            }
+
             if (score > best_score) {
                 best_score = score;
-                best_move = move;
 
                 if (is_root) {
                     self.best_move = move;
@@ -1693,9 +1910,16 @@ pub const Searcher = struct {
                 }
 
                 if (score > alpha) {
+                    best_move = move;
                     alpha = score;
 
+                    if (is_root and self.thread_id == 0) {
+                        self.capture_root_line(&self.root_improvement, score, self.iteration_depth);
+                        self.root_improved = true;
+                    }
+
                     if (alpha >= beta) {
+                        self.cutoff_count[self.ply] +|= 1;
                         break;
                     }
                 }
@@ -1726,14 +1950,13 @@ pub const Searcher = struct {
 
             const b = best_move.to_u16();
             const max_history: i32 = parameters.HistoryGravityMax;
+            const pawn_history = self.pawn_history_of(pos);
             for (quiet_moves.items()) |m| {
                 const is_best = m.to_u16() == b;
-                const hist = self.history[@backingInt(color)][m.from][m.to] * adj;
-                if (is_best) {
-                    self.history[@backingInt(color)][m.from][m.to] += adj - @divTrunc(hist, max_history);
-                } else {
-                    self.history[@backingInt(color)][m.from][m.to] += -adj - @divTrunc(hist, max_history);
-                }
+                add_with_gravity(&pawn_history[pos.mailbox[m.from].pure_index()][m.to], if (is_best) adj else -adj);
+                const history = self.quiet_history(color, threatened, m);
+                const hist = @as(i32, history.*) * adj;
+                history.* += @intCast((if (is_best) adj else -adj) - @divTrunc(hist, max_history));
 
                 if (!is_null_or_singular and self.ply >= 1) {
                     for (CONTINUATION_PLIES_AGO) |plies_ago| {
@@ -1741,7 +1964,7 @@ pub const Searcher = struct {
                             const prev = self.move_history[self.ply - plies_ago - 1];
                             if (prev.to_u16() == 0) continue;
 
-                            const slot = &self.continuation[self.moved_piece_history[self.ply - plies_ago - 1].pure_index()][prev.to][m.from][m.to];
+                            const slot = &self.move_histories.continuation[self.moved_piece_history[self.ply - plies_ago - 1].pure_index()][prev.to][pos.mailbox[m.from].pure_index()][m.to];
                             const cont_hist = @as(i32, slot.*) * adj;
                             const bonus = if (is_best) adj else -adj;
                             slot.* += @intCast(bonus - @divTrunc(cont_hist, max_history));
@@ -1751,14 +1974,23 @@ pub const Searcher = struct {
             }
         }
 
+        // The repetition is there also if the move that repeats was pruned.
+        if (alpha_to_beat > initial_alpha and best_score < alpha_to_beat) {
+            best_score = alpha_to_beat;
+            self.pv_size[self.ply] = 0;
+        }
         best_score = std.math.clamp(best_score, tb_min, tb_max);
+
+        if (best_score <= initial_alpha and self.ply >= 1 and self.exclude_move[self.ply].to_u16() == 0) {
+            self.credit_unanswered_move(opp_color, @divTrunc(adj, 2));
+        }
 
         if (self.exclude_move[self.ply].to_u16() == 0 and !(is_root and self.root_excluded_count > 0)) {
             if (!in_check and
                 !(is_root and self.root_restricted) and
-                !(best_score > initial_alpha and (best_move.is_capture() or best_move.is_promotion())) and
+                !(best_score > alpha_to_beat and (best_move.is_capture() or best_move.is_promotion())) and
                 !(best_score >= initial_beta and best_score <= static_eval) and
-                !(best_score <= initial_alpha and best_score >= static_eval))
+                !(best_score <= alpha_to_beat and best_score >= static_eval))
             {
                 update_correction(self.pawn_correction_entry(pos, color), best_score, static_eval, depth);
                 update_correction(self.nonpawn_correction_entry(pos, color, .White), best_score, static_eval, depth);
@@ -1771,7 +2003,7 @@ pub const Searcher = struct {
                 tt.Bound.Upper
             else if (best_score >= initial_beta)
                 tt.Bound.Lower
-            else if (best_score <= initial_alpha)
+            else if (best_score <= alpha_to_beat)
                 tt.Bound.Upper
             else
                 tt.Bound.Exact;
@@ -1790,10 +2022,10 @@ pub const Searcher = struct {
             self.ttable.set(pos.hash, tt.Item{
                 .score = stored_eval,
                 .static_eval = pack_static_eval(raw_eval),
-                .bestmove = best_move,
+                .bestmove = if (best_move.to_u16() != 0) best_move else hashmove,
                 .flag = tt_flag,
                 .depth = @as(u8, @intCast(@min(depth, 255))),
-                .was_pv = if (on_pv) @as(u1, 1) else @as(u1, 0),
+                .was_pv = @intFromBool(on_pv or tt_was_pv),
                 .key = @as(u32, @truncate(pos.hash)),
                 .age = self.ttable.age,
             });
@@ -1813,6 +2045,8 @@ pub const Searcher = struct {
 
         self.pv_size[self.ply] = 0;
 
+        self.prefetch_corrections(pos, color);
+
         const in_check = pos.in_check(color);
 
         if (self.ply == MAX_PLY) {
@@ -1825,7 +2059,8 @@ pub const Searcher = struct {
 
         self.record_node();
 
-        var movelist: types.MoveList = .{};
+        var movelist: types.MoveList = undefined;
+        movelist.len = 0;
         if (contempt != 0) {
             if (in_check) {
                 pos.generate_legal_moves(color, &movelist);
@@ -1846,12 +2081,15 @@ pub const Searcher = struct {
 
         var best_score = -hce.MateScore + @as(i32, @intCast(self.ply));
         var raw_eval = best_score;
+        const entry = self.ttable.get(pos.hash);
+        const tt_eval: i32 = if (entry) |found| self.table_score(found) else 0;
         if (!in_check) {
             raw_eval = hce.evaluate_mode(pos, color, mode);
             best_score = self.corrected_eval(pos, color, raw_eval);
+            if (entry != null and bounds_eval(entry.?.flag, tt_eval, best_score)) best_score = tt_eval;
 
             if (best_score >= beta) {
-                return beta;
+                return static_fail_high(beta, best_score);
             }
             if (best_score > alpha) {
                 alpha = best_score;
@@ -1860,23 +2098,14 @@ pub const Searcher = struct {
 
         var hashmove = types.Move.empty();
         var best_move = types.Move.empty();
-        const entry = self.ttable.get(pos.hash);
 
         if (entry != null) {
             hashmove = entry.?.bestmove;
-            var tt_eval = entry.?.score;
-            if (tt_eval > SCORE_PLY_ADJ and tt_eval <= hce.MateScore) {
-                tt_eval -= @as(i32, @intCast(self.ply));
-            } else if (tt_eval < -SCORE_PLY_ADJ and tt_eval >= -hce.MateScore) {
-                tt_eval += @as(i32, @intCast(self.ply));
-            }
-            const scored = self.tt_score(tt_eval, entry.?.flag);
-            if (entry.?.flag == tt.Bound.Exact) {
-                return scored;
-            } else if (entry.?.flag == tt.Bound.Lower and scored >= beta) {
-                return scored;
-            } else if (entry.?.flag == tt.Bound.Upper and scored <= alpha) {
-                return scored;
+            switch (entry.?.flag) {
+                .Exact => return tt_eval,
+                .Lower => if (tt_eval >= beta) return tt_eval,
+                .Upper => if (tt_eval <= alpha) return tt_eval,
+                else => {},
             }
         }
 
@@ -1897,7 +2126,7 @@ pub const Searcher = struct {
         while (picker.next()) |move| {
             const is_capture = move.is_capture();
 
-            if (!in_check and is_capture and picker.index() > 0) {
+            if (!in_check and is_capture) {
                 if (!picker.current_is_winning_capture()) {
                     if (only_captures(picker.unpicked())) {
                         break;
@@ -1909,7 +2138,7 @@ pub const Searcher = struct {
                 }
             }
 
-            self.ttable.prefetch(pos.prefetch_key_after(move));
+            self.prefetch_child(pos, move);
 
             self.move_history[self.ply] = move;
             self.moved_piece_history[self.ply] = pos.mailbox[move.from];
@@ -2001,6 +2230,8 @@ const InfoLineCase = struct {
         self.pos.castling = .{};
         self.pos.start_ply = 0;
         self.pos.game_ply = 24;
+        self.pos.history[self.pos.game_ply].fifty = 0;
+        @memset(&self.pos.piece_bitboards, 0);
         self.line = .{ .score = score, .depth = 9, .seldepth = 12, .pv_len = 1 };
         self.line.pv[0] = types.Move.new_from_to(.e2, .e4);
     }
@@ -2011,6 +2242,41 @@ const InfoLineCase = struct {
         return w.buffered();
     }
 };
+
+/// 42 without pieces on the board, in the units of the win-rate model: 42 * 700 / 860.
+const BARE_KINGS_42 = 34;
+
+test "aspiration window: an edge is opened by a decided score or beyond every evaluation" {
+    try std.testing.expectEqual(@as(i32, -112), widened_edge(-112, -150, -hce.MateScore));
+    try std.testing.expectEqual(@as(i32, 112), widened_edge(112, 150, hce.MateScore));
+    for ([_]i32{ hce.MateScore - 9, TB_WIN_SCORE - 9 }) |decided| {
+        try std.testing.expectEqual(-hce.MateScore, widened_edge(288, -decided, -hce.MateScore));
+        try std.testing.expectEqual(hce.MateScore, widened_edge(-288, decided, hce.MateScore));
+    }
+    try std.testing.expectEqual(-hce.MateScore, widened_edge(-FARTHEST_WINDOW_EDGE - 1, -900, -hce.MateScore));
+    try std.testing.expectEqual(hce.MateScore, widened_edge(FARTHEST_WINDOW_EDGE + 1, 900, hce.MateScore));
+}
+
+test "info line: a score is shown in the units of the win-rate model, a mate and a tablebase win as they are" {
+    if (wdl_model.SCORE_UNITS == .search) return error.SkipZigTest;
+    const pos = try std.testing.allocator.create(position.Position);
+    defer std.testing.allocator.destroy(pos);
+    pos.init();
+    defer pos.deinit();
+    pos.set_fen(types.DEFAULT_FEN);
+    try std.testing.expectEqual(@as(i32, 909), shown_score(pos, 860));
+    try std.testing.expectEqual(@as(i32, -909), shown_score(pos, -860));
+    try std.testing.expectEqual(@as(i32, TB_SCORE_FLOOR - 1), shown_score(pos, TB_SCORE_FLOOR - 1));
+    for ([_]i32{ TB_WIN_SCORE - 7, 7 - TB_WIN_SCORE, hce.MateScore - 3, 0 }) |score| {
+        try std.testing.expectEqual(score, shown_score(pos, score));
+    }
+    pos.set_fen("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 0 1");
+    try std.testing.expectEqual(@as(i32, 700), shown_score(pos, 860));
+    pos.set_fen("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 60 90");
+    try std.testing.expectEqual(@as(i32, 400), shown_score(pos, 560));
+    pos.set_fen("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 65535 90");
+    try std.testing.expectEqual(@as(i32, 200), shown_score(pos, 360));
+}
 
 test "info line: the bound follows the score, and follows wdl when wdl is shown, as Stockfish prints them" {
     const old_show_wdl = wdl_model.show_wdl;
@@ -2023,15 +2289,15 @@ test "info line: the bound follows the score, and follows wdl when wdl is shown,
 
     wdl_model.show_wdl = false;
     try std.testing.expectEqualStrings(
-        std.fmt.comptimePrint("info depth 9 seldepth 12 multipv 1 score cp {} lowerbound", .{comptime uci_centipawns(42)}) ++ InfoLineCase.STATS_AND_PV,
+        std.fmt.comptimePrint("info depth 9 seldepth 12 multipv 1 score cp {} lowerbound", .{comptime uci_centipawns(BARE_KINGS_42)}) ++ InfoLineCase.STATS_AND_PV,
         case.print(&buf, 1, .lower),
     );
-    try std.testing.expect(std.mem.find(u8, case.print(&buf, 2, .exact), std.fmt.comptimePrint("multipv 2 score cp {} nodes", .{comptime uci_centipawns(42)})) != null);
+    try std.testing.expect(std.mem.find(u8, case.print(&buf, 2, .exact), std.fmt.comptimePrint("multipv 2 score cp {} nodes", .{comptime uci_centipawns(BARE_KINGS_42)})) != null);
 
     wdl_model.show_wdl = true;
-    const p = wdl_model.predict(42, case.pos.absolute_ply());
+    const p = wdl_model.predict(BARE_KINGS_42, case.pos.absolute_ply());
     var expected = std.Io.Writer.fixed(&expected_buf);
-    try expected.print("info depth 9 seldepth 12 multipv 1 score cp {} wdl {} {} {} upperbound", .{ uci_centipawns(42), p.win, p.draw, p.loss });
+    try expected.print("info depth 9 seldepth 12 multipv 1 score cp {} wdl {} {} {} upperbound", .{ uci_centipawns(BARE_KINGS_42), p.win, p.draw, p.loss });
     try expected.writeAll(InfoLineCase.STATS_AND_PV);
     try std.testing.expectEqualStrings(expected.buffered(), case.print(&buf, 1, .upper));
 }
@@ -2096,7 +2362,7 @@ test "info lines: candidates searched beyond MultiPV for a limited strength are 
 
     var buf: [2048]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    s.report_iteration(&w, &case.pos, InfoLineCase.STATS);
+    s.report_iteration(&w, &case.pos, .exact, InfoLineCase.STATS);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, w.buffered(), LINE_ENDING));
     try std.testing.expect(std.mem.find(u8, w.buffered(), "multipv 2 ") != null);
     try std.testing.expect(std.mem.find(u8, w.buffered(), "multipv 3 ") == null);
@@ -2115,7 +2381,7 @@ test "info lines: every line of an iteration reaches the output as one whole wri
     try std.testing.expect(line_len <= buf.len and line_count * line_len > buf.len);
 
     var probe = WriteProbe.init(&buf);
-    s.report_iteration(&probe.interface, &case.pos, InfoLineCase.STATS);
+    s.report_iteration(&probe.interface, &case.pos, .exact, InfoLineCase.STATS);
     try std.testing.expectEqual(@as(usize, 0), probe.writes_ending_inside_a_line);
     try std.testing.expectEqual(@as(usize, line_count), probe.writes);
 }

@@ -451,6 +451,7 @@ fn run_bytes(config: datagen.DatagenConfig, seed: u64) ![]u8 {
     defer gen.deinit();
     try gen.start(1, run.path);
     try testing.expectEqual(config.raw_eval, gen.summary().raw_eval);
+    try testing.expectEqual(if (config.raw_eval) 1024 else hce.DEFAULT_NETWORK_SCALE, gen.summary().network_scale);
     return run.read();
 }
 

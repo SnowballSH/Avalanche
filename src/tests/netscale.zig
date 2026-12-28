@@ -100,7 +100,7 @@ test "netscale: the reported EvalScale brings a quieter network back to the refe
 
     const result = try netscale.measure(candidate, reference, &FENS, null);
     try testing.expectApproxEqRel(@as(f64, 1.25), result.factor, 0.03);
-    try testing.expectEqual(@as(i64, @intFromFloat(@round(result.factor * 1000))), result.eval_scale);
+    try testing.expectEqual(@as(i64, @intFromFloat(@round(result.factor * hce.DEFAULT_EVAL_SCALE))), result.eval_scale);
     try testing.expectEqualSlices(u8, reference, std.mem.asBytes(weights.MODEL));
 
     try weights.install(candidate);
@@ -115,7 +115,8 @@ test "netscale: the reported EvalScale brings a quieter network back to the refe
         pos.set_fen(fen);
         total += @floatFromInt(@abs(hce.scale_network_output(hce.evaluate_nnue(pos))));
     }
-    try testing.expectApproxEqRel(result.ref_mean_abs, total / @as(f64, @floatFromInt(result.positions)), 0.005);
+    const reference_scale = @as(f64, hce.DEFAULT_EVAL_SCALE) / hce.EVAL_SCALE_UNIT;
+    try testing.expectApproxEqRel(result.ref_mean_abs * reference_scale, total / @as(f64, @floatFromInt(result.positions)), 0.005);
 }
 
 test "netscale: measuring restores the active network, on errors too" {
@@ -194,7 +195,7 @@ test "netscale: run reports the result as JSON and failures through its exit cod
     try testing.expectEqual(@as(u8, 0), same.code);
     try testing.expectEqualStrings("", same.errors);
     try testing.expect(std.mem.startsWith(u8, same.output, "{\"positions\":3,\"ref_mean_abs\":"));
-    try testing.expect(std.mem.endsWith(u8, same.output, ",\"factor\":1,\"eval_scale\":1000}\n"));
+    try testing.expect(std.mem.endsWith(u8, same.output, std.fmt.comptimePrint(",\"factor\":1,\"eval_scale\":{d}}}\n", .{hce.DEFAULT_EVAL_SCALE})));
 
     const limited = try f.run(&.{ .{ "net", "net.nnue" }, .{ "ref", "net.nnue" }, .{ "positions", "book.epd" } }, &.{"limit=2"});
     try testing.expectEqual(@as(u8, 0), limited.code);

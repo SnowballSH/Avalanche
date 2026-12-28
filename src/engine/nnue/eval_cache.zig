@@ -1,18 +1,35 @@
 //! See "Evaluation cache" in docs/NNUE.md.
 
 const std = @import("std");
+const platform = @import("../../platform.zig");
 
-const ENTRY_BITS = 17;
+const ENTRY_BITS = if (platform.is_wasm) 17 else 20;
 const ENTRY_COUNT = 1 << ENTRY_BITS;
 
 const Output = i20;
+/// No output is this low, and as the bias of the stored ones it makes a zeroed entry the vacant one.
 const VACANT = std.math.minInt(Output);
 
 const Entry = packed struct(u64) {
-    output: Output,
+    biased_output: BiasedOutput,
     check: Check,
 
+    const BiasedOutput = @Int(.unsigned, @bitSizeOf(Output));
     const Check = @Int(.unsigned, 64 - @bitSizeOf(Output));
+
+    const vacant: Entry = @bitCast(@as(u64, 0));
+
+    inline fn init(key: u64, net_output: i32) Entry {
+        return .{ .biased_output = @intCast(net_output - VACANT), .check = check_of(key) };
+    }
+
+    inline fn holds(self: Entry, key: u64) bool {
+        return self.check == check_of(key) and self.biased_output != vacant.biased_output;
+    }
+
+    inline fn output(self: Entry) i32 {
+        return @as(i32, self.biased_output) + VACANT;
+    }
 
     inline fn check_of(key: u64) Check {
         return @truncate(key >> ENTRY_BITS);
@@ -26,18 +43,23 @@ pub const EvalCache = struct {
         return @intCast(key & (ENTRY_COUNT - 1));
     }
 
+    /// Zeroed memory is a cleared cache.
     pub fn clear(self: *EvalCache) void {
-        @memset(&self.entries, .{ .output = VACANT, .check = 0 });
+        @memset(&self.entries, Entry.vacant);
+    }
+
+    pub inline fn prefetch(self: *const EvalCache, key: u64) void {
+        @prefetch(&self.entries[slot(key)], .{});
     }
 
     pub inline fn get(self: *const EvalCache, key: u64) ?i32 {
         const entry = self.entries[slot(key)];
-        return if (entry.check == Entry.check_of(key) and entry.output != VACANT) entry.output else null;
+        return if (entry.holds(key)) entry.output() else null;
     }
 
     pub inline fn put(self: *EvalCache, key: u64, output: i32) void {
         std.debug.assert(output > VACANT and output <= std.math.maxInt(Output));
-        self.entries[slot(key)] = .{ .output = @intCast(output), .check = Entry.check_of(key) };
+        self.entries[slot(key)] = .init(key, output);
     }
 };
 
@@ -48,6 +70,13 @@ test "an empty cache misses every key, including the ones whose check bits are z
     for ([_]u64{ 0, 1, ENTRY_COUNT, ENTRY_COUNT - 1, std.math.maxInt(u64) }) |key| {
         try std.testing.expectEqual(@as(?i32, null), cache.get(key));
     }
+}
+
+test "zeroed memory is an empty cache" {
+    const cache = try std.testing.allocator.create(EvalCache);
+    defer std.testing.allocator.destroy(cache);
+    @memset(std.mem.asBytes(cache), 0);
+    for ([_]u64{ 0, 1, std.math.maxInt(u64) }) |key| try std.testing.expectEqual(@as(?i32, null), cache.get(key));
 }
 
 test "a stored output is returned for its key only, and the newer key takes a shared slot" {

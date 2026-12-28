@@ -17,21 +17,21 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "AspirationDeltaPercent", .value = 29, .min_value = 10, .max_value = 60, .c_end = 2.5, .worth_tuning = true },
 
     .{ .name = "TmSoftFactor", .value = 37, .min_value = 18, .max_value = 70, .c_end = 2.5, .worth_tuning = true },
-    .{ .name = "TmHardFactor", .value = 64, .min_value = 32, .max_value = 140, .c_end = 5, .worth_tuning = true },
+    .{ .name = "TmHardFactor", .value = 95, .min_value = 32, .max_value = 140, .c_end = 5, .worth_tuning = true },
     .{ .name = "TmStabilityBase", .value = 110, .min_value = 95, .max_value = 135, .c_end = 2, .worth_tuning = true },
-    .{ .name = "TmStabilityMultiplier", .value = 3, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "TmStabilityMultiplier", .value = 5, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "TmStabilityMin", .value = 50, .min_value = 30, .max_value = 70, .c_end = 2, .worth_tuning = true },
-    .{ .name = "TmScoreJumpMultiplier", .value = 110, .min_value = 100, .max_value = 150, .c_end = 2.5, .worth_tuning = true },
-    .{ .name = "TmScoreJumpThreshold", .value = 14, .min_value = 5, .max_value = 40, .c_end = 1.75, .r_end = 0.002, .worth_tuning = true },
+    .{ .name = "TmScoreDropMultiplier", .value = 110, .min_value = 100, .max_value = 150, .c_end = 2.5, .worth_tuning = true },
+    .{ .name = "TmScoreDropThreshold", .value = 14, .min_value = 5, .max_value = 40, .c_end = 1.75, .r_end = 0.002, .worth_tuning = true },
     .{ .name = "NodeTmDepth", .value = 4, .min_value = 2, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "NodeTmBase", .value = 144, .min_value = 100, .max_value = 250, .c_end = 8, .worth_tuning = true },
     .{ .name = "NodeTmMultiplier", .value = 174, .min_value = 80, .max_value = 260, .c_end = 10, .worth_tuning = true },
     .{ .name = "NodeTmMin", .value = 50, .min_value = 20, .max_value = 90, .c_end = 3.5, .worth_tuning = false },
-    .{ .name = "NodeTmMax", .value = 200, .min_value = 110, .max_value = 350, .c_end = 12, .worth_tuning = true },
+    .{ .name = "NodeTmMax", .value = 260, .min_value = 110, .max_value = 350, .c_end = 12, .worth_tuning = true },
 
     .{ .name = "RFPDepth", .value = 8, .min_value = 5, .max_value = 12, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "RFPMultiplier", .value = 85, .min_value = 30, .max_value = 130, .c_end = 5, .worth_tuning = true },
-    .{ .name = "RFPImprovingDeduction", .value = 102, .min_value = 20, .max_value = 150, .c_end = 6.5, .worth_tuning = true },
+    .{ .name = "RFPImprovingDeduction", .value = 75, .min_value = 20, .max_value = 150, .c_end = 6.5, .worth_tuning = true },
 
     .{ .name = "NMPDepth", .value = 3, .min_value = 2, .max_value = 6, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "NMPBase", .value = 4, .min_value = 2, .max_value = 6, .c_end = 0.5, .worth_tuning = false },
@@ -52,6 +52,7 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "ProbCutMargin", .value = 237, .min_value = 100, .max_value = 400, .c_end = 15, .worth_tuning = true },
 
     .{ .name = "IIRDepth", .value = 3, .min_value = 2, .max_value = 5, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "IIRTTDepthMargin", .value = 4, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
 
     .{ .name = "LMPDepth", .value = 5, .min_value = 3, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "LMPBase", .value = 4, .min_value = 1, .max_value = 8, .c_end = 0.5, .worth_tuning = false },
@@ -88,11 +89,18 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "LMRNonPV", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "LMRTTDepth", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
     .{ .name = "LMRCheck", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "LMRCutoffCount", .value = 2, .min_value = 0, .max_value = 6, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "LMRHashCapture", .value = 1, .min_value = 0, .max_value = 2, .c_end = 0.5, .worth_tuning = false },
+    .{ .name = "HindsightMargin", .value = 150, .min_value = 40, .max_value = 400, .c_end = 15, .worth_tuning = true },
+    .{ .name = "LMRCorrectionMargin", .value = 24, .min_value = 8, .max_value = 80, .c_end = 4, .worth_tuning = true },
     .{ .name = "LMRHistoryDivisor", .value = 8020, .min_value = 3072, .max_value = 16384, .c_end = 460, .worth_tuning = true },
 
     .{ .name = "HistoryBonusMultiplier", .value = 404, .min_value = 160, .max_value = 700, .c_end = 27, .worth_tuning = true },
     .{ .name = "HistoryBonusOffset", .value = 329, .min_value = 0, .max_value = 768, .c_end = 38, .worth_tuning = true },
     .{ .name = "HistoryBonusMax", .value = 1997, .min_value = 768, .max_value = 3072, .c_end = 115, .worth_tuning = true },
+    .{ .name = "EvalSwingMultiplier", .value = 11, .min_value = 0, .max_value = 24, .c_end = 1, .worth_tuning = true },
+    .{ .name = "EvalSwingOffset", .value = 170, .min_value = 0, .max_value = 1000, .c_end = 50, .worth_tuning = true },
+    .{ .name = "EvalSwingMax", .value = 1200, .min_value = 200, .max_value = 3072, .c_end = 100, .worth_tuning = true },
     .{ .name = "HistoryGravityMax", .value = 15649, .min_value = 8192, .max_value = 29000, .c_end = 1200, .worth_tuning = true },
 
     .{ .name = "MovepickSEEMargin", .value = 91, .min_value = 0, .max_value = 220, .c_end = 11, .worth_tuning = true },
@@ -123,8 +131,8 @@ pub var TmHardFactor: u64 = int_default("TmHardFactor");
 pub var TmStabilityBase: i32 = int_default("TmStabilityBase");
 pub var TmStabilityMultiplier: i32 = int_default("TmStabilityMultiplier");
 pub var TmStabilityMin: i32 = int_default("TmStabilityMin");
-pub var TmScoreJumpMultiplier: i32 = int_default("TmScoreJumpMultiplier");
-pub var TmScoreJumpThreshold: i32 = int_default("TmScoreJumpThreshold");
+pub var TmScoreDropMultiplier: i32 = int_default("TmScoreDropMultiplier");
+pub var TmScoreDropThreshold: i32 = int_default("TmScoreDropThreshold");
 pub var NodeTmDepth: usize = int_default("NodeTmDepth");
 pub var NodeTmBase: i32 = int_default("NodeTmBase");
 pub var NodeTmMultiplier: i32 = int_default("NodeTmMultiplier");
@@ -154,6 +162,7 @@ pub var ProbCutTTDepthMargin: usize = int_default("ProbCutTTDepthMargin");
 pub var ProbCutMargin: i32 = int_default("ProbCutMargin");
 
 pub var IIRDepth: i32 = int_default("IIRDepth");
+pub var IIRTTDepthMargin: usize = int_default("IIRTTDepthMargin");
 
 pub var LMPDepth: i32 = int_default("LMPDepth");
 pub var LMPBase: usize = int_default("LMPBase");
@@ -190,11 +199,18 @@ pub var LMRImproving: i32 = int_default("LMRImproving");
 pub var LMRNonPV: i32 = int_default("LMRNonPV");
 pub var LMRTTDepth: i32 = int_default("LMRTTDepth");
 pub var LMRCheck: i32 = int_default("LMRCheck");
+pub var LMRCutoffCount: i32 = int_default("LMRCutoffCount");
+pub var LMRHashCapture: i32 = int_default("LMRHashCapture");
+pub var HindsightMargin: i32 = int_default("HindsightMargin");
+pub var LMRCorrectionMargin: i32 = int_default("LMRCorrectionMargin");
 pub var LMRHistoryDivisor: i32 = int_default("LMRHistoryDivisor");
 
 pub var HistoryBonusMultiplier: i32 = int_default("HistoryBonusMultiplier");
 pub var HistoryBonusOffset: i32 = int_default("HistoryBonusOffset");
 pub var HistoryBonusMax: i32 = int_default("HistoryBonusMax");
+pub var EvalSwingMultiplier: i32 = int_default("EvalSwingMultiplier");
+pub var EvalSwingOffset: i32 = int_default("EvalSwingOffset");
+pub var EvalSwingMax: i32 = int_default("EvalSwingMax");
 pub var HistoryGravityMax: i32 = int_default("HistoryGravityMax");
 
 pub var MovepickSEEMargin: i32 = int_default("MovepickSEEMargin");

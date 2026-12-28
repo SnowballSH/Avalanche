@@ -59,14 +59,14 @@ inline fn king_input_bucket(king_pov: usize) usize {
 }
 
 const KingBucketState = struct {
-    weight_offset: usize = 0,
+    first_row: usize = 0,
     bucket: u8 = 0,
     flip: u8 = 0,
 
     inline fn from_king(king_pov: usize) KingBucketState {
         const bucket = king_input_bucket(king_pov);
         return .{
-            .weight_offset = bucket * arch.FEATURES_PER_BUCKET * weights.HIDDEN_SIZE,
+            .first_row = bucket * arch.FEATURES_PER_BUCKET,
             .bucket = @intCast(bucket),
             .flip = if (king_mirror(king_pov)) 7 else 0,
         };
@@ -81,7 +81,7 @@ const KingBucketState = struct {
     }
 };
 
-fn feature_index_pov(
+fn feature_row(
     piece: types.Piece,
     sq: types.Square,
     comptime perspective: types.Color,
@@ -92,23 +92,131 @@ fn feature_index_pov(
     const color_offset = ((code >> 3) ^ @backingInt(perspective)) * arch.FEATURES_PER_COLOR;
     const oriented_sq = sq.index() ^ (if (perspective == types.Color.White) 0 else 56);
     const feature = (color_offset + piece_offset + oriented_sq) ^ state.flip;
-    return state.weight_offset + feature * weights.HIDDEN_SIZE;
+    return state.first_row + feature;
 }
 
 const UPDATE_LANES: usize = 32;
+const REFRESH_LANES: usize = 32;
+
+const LINE_BYTES = 64;
 
 const Perspective = [weights.HIDDEN_SIZE]i16;
 
+const Lanes = @Vector(UPDATE_LANES, i16);
+const RefreshLanes = @Vector(REFRESH_LANES, i16);
+
+const WideRows = struct {
+    const Row = *const [weights.HIDDEN_SIZE]i16;
+    const LINE_LANES = LINE_BYTES / @sizeOf(i16);
+    const ROW_LINES = weights.HIDDEN_SIZE / LINE_LANES;
+
+    layer_1: *const @FieldType(weights.NNUEWeights, "layer_1"),
+
+    inline fn at(self: WideRows, row: usize) Row {
+        return self.layer_1[row * weights.HIDDEN_SIZE ..][0..weights.HIDDEN_SIZE];
+    }
+
+    inline fn row_lanes(row: Row, i: usize) RefreshLanes {
+        return row[i..][0..REFRESH_LANES].*;
+    }
+
+    inline fn lanes(self: WideRows, row: usize, i: usize) Lanes {
+        return self.layer_1[row * weights.HIDDEN_SIZE + i ..][0..UPDATE_LANES].*;
+    }
+
+    inline fn correct(_: WideRows, comptime _: bool, _: usize, _: *Perspective) void {}
+    inline fn correct_both(_: WideRows, comptime _: bool, _: usize, _: *Perspective, _: *Perspective) void {}
+};
+
+const CompactRows = struct {
+    const Row = *const [weights.HIDDEN_SIZE]i8;
+    const LINE_LANES = LINE_BYTES / @sizeOf(i8);
+    /// One more than the weights take: the corrections start there.
+    const ROW_LINES = weights.HIDDEN_SIZE / LINE_LANES + 1;
+
+    rows: @typeInfo(@TypeOf(weights.compact)).optional.child,
+
+    inline fn at(self: CompactRows, row: usize) Row {
+        return &self.rows[row].low;
+    }
+
+    inline fn row_lanes(row: Row, i: usize) RefreshLanes {
+        return @as(@Vector(REFRESH_LANES, i8), row[i..][0..REFRESH_LANES].*);
+    }
+
+    inline fn lanes(self: CompactRows, row: usize, i: usize) Lanes {
+        return @as(@Vector(UPDATE_LANES, i8), self.rows[row].low[i..][0..UPDATE_LANES].*);
+    }
+
+    inline fn correct(self: CompactRows, comptime added: bool, row: usize, accumulator: *Perspective) void {
+        self.rows[row].correct(added, accumulator);
+    }
+
+    inline fn correct_both(self: CompactRows, comptime added: bool, row: usize, cached: *Perspective, copy: *Perspective) void {
+        self.rows[row].correct_both(added, cached, copy);
+    }
+};
+
 fn apply_rows(comptime added: usize, comptime removed: usize, dst: *align(64) Perspective, src: *align(64) const Perspective, add_rows: [added]usize, sub_rows: [removed]usize) void {
-    const V = @Vector(UPDATE_LANES, i16);
-    const m1 = &weights.MODEL.layer_1;
+    if (weights.compact) |rows| {
+        apply_rows_of(CompactRows{ .rows = rows }, added, removed, dst, src, add_rows, sub_rows);
+    } else {
+        apply_rows_of(WideRows{ .layer_1 = &weights.MODEL.layer_1 }, added, removed, dst, src, add_rows, sub_rows);
+    }
+}
+
+inline fn apply_rows_of(source: anytype, comptime added: usize, comptime removed: usize, dst: *align(64) Perspective, src: *align(64) const Perspective, add_rows: [added]usize, sub_rows: [removed]usize) void {
     var i: usize = 0;
     while (i < weights.HIDDEN_SIZE) : (i += UPDATE_LANES) {
-        var lanes: V = src[i..][0..UPDATE_LANES].*;
-        inline for (add_rows) |row| lanes +%= @as(V, m1[row + i ..][0..UPDATE_LANES].*);
-        inline for (sub_rows) |row| lanes -%= @as(V, m1[row + i ..][0..UPDATE_LANES].*);
+        var lanes: Lanes = src[i..][0..UPDATE_LANES].*;
+        inline for (add_rows) |row| lanes +%= source.lanes(row, i);
+        inline for (sub_rows) |row| lanes -%= source.lanes(row, i);
         dst[i..][0..UPDATE_LANES].* = lanes;
     }
+    inline for (add_rows) |row| source.correct(true, row, dst);
+    inline for (sub_rows) |row| source.correct(false, row, dst);
+}
+
+fn refresh_rows(cached: *align(64) Perspective, dst: *align(64) Perspective, add_rows: []const usize, sub_rows: []const usize) void {
+    if (weights.compact) |rows| {
+        refresh_rows_of(CompactRows{ .rows = rows }, cached, dst, add_rows, sub_rows);
+    } else {
+        refresh_rows_of(WideRows{ .layer_1 = &weights.MODEL.layer_1 }, cached, dst, add_rows, sub_rows);
+    }
+}
+
+/// How far a rebuild fetches its rows ahead of the sums, in cache lines. See docs/NNUE.md, "Refresh loop".
+const LINES_AHEAD = 4;
+
+inline fn prefetch_line(comptime Source: type, rows: anytype, line: usize) void {
+    if (line >= Source.ROW_LINES) return;
+    inline for (rows) |group| {
+        for (group) |row| @prefetch(@as([*]const u8, @ptrCast(row)) + line * LINE_BYTES, .{});
+    }
+}
+
+inline fn refresh_rows_of(source: anytype, cached: *align(64) Perspective, dst: *align(64) Perspective, add_rows: []const usize, sub_rows: []const usize) void {
+    const Source = @TypeOf(source);
+    var add_pointers: [64]Source.Row = undefined;
+    var sub_pointers: [64]Source.Row = undefined;
+    for (add_pointers[0..add_rows.len], add_rows) |*pointer, row| pointer.* = source.at(row);
+    for (sub_pointers[0..sub_rows.len], sub_rows) |*pointer, row| pointer.* = source.at(row);
+    const rows = .{ add_pointers[0..add_rows.len], sub_pointers[0..sub_rows.len] };
+    inline for (0..LINES_AHEAD) |line| prefetch_line(Source, rows, line);
+    var i: usize = 0;
+    while (i < weights.HIDDEN_SIZE) : (i += REFRESH_LANES) {
+        if (i % Source.LINE_LANES == 0) prefetch_line(Source, rows, i / Source.LINE_LANES + LINES_AHEAD);
+        var lanes: RefreshLanes = cached[i..][0..REFRESH_LANES].*;
+        // Summed and subtracted once: LLVM miscompiles a row-by-row subtraction here (docs/NNUE.md, "Refresh loop").
+        var removed: RefreshLanes = @splat(0);
+        for (add_pointers[0..add_rows.len]) |row| lanes +%= Source.row_lanes(row, i);
+        for (sub_pointers[0..sub_rows.len]) |row| removed +%= Source.row_lanes(row, i);
+        lanes -%= removed;
+        cached[i..][0..REFRESH_LANES].* = lanes;
+        dst[i..][0..REFRESH_LANES].* = lanes;
+    }
+    for (add_rows) |row| source.correct_both(true, row, cached, dst);
+    for (sub_rows) |row| source.correct_both(false, row, cached, dst);
 }
 
 pub const Accumulator = struct {
@@ -168,11 +276,16 @@ const FrameState = struct {
     }
 };
 
-pub const Storage = struct {
+const FrameStack = struct {
     frames: [STACK_CAP]Accumulator,
     states: [STACK_CAP]FrameState,
-    cache: EvalCache,
     network_generation: u32,
+};
+
+/// Two structs, because the compiler orders the fields of one as it likes: what every position writes has to stay together.
+pub const Storage = struct {
+    stack: FrameStack,
+    cache: EvalCache,
 };
 
 const MOVE_SHAPES = [_]struct { added: usize, removed: usize }{
@@ -182,8 +295,8 @@ const MOVE_SHAPES = [_]struct { added: usize, removed: usize }{
 };
 
 comptime {
-    if (@sizeOf(Storage) > large_memory.HUGE_PAGE_SIZE) {
-        @compileError("nnue.Storage must fit one huge page: lower STACK_CAP or the evaluation cache");
+    if (@offsetOf(Storage, "stack") != 0 or @sizeOf(FrameStack) > large_memory.HUGE_PAGE_SIZE) {
+        @compileError("the accumulator frames and their records must fit the first huge page of the storage: lower STACK_CAP");
     }
 }
 
@@ -202,8 +315,8 @@ pub const NNUE = struct {
 
     pub fn allocate_storage(self: *NNUE) void {
         const storage = large_memory.create(Storage, "evaluator") catch platform.fatal("out of memory: evaluator", .{});
-        storage.cache.clear();
-        storage.network_generation = weights.generation;
+        // The new block is zeroed, which is a cleared cache.
+        storage.stack.network_generation = weights.generation;
         self.adopt_storage(storage);
     }
 
@@ -216,25 +329,25 @@ pub const NNUE = struct {
         self.storage = storage;
         self.depth = 0;
         if (storage) |s| {
-            s.states[0] = .stale;
+            s.stack.states[0] = .stale;
             self.follow_network();
         }
     }
 
     fn follow_network(self: *NNUE) void {
         const storage = self.storage.?;
-        if (storage.network_generation == weights.generation) return;
-        storage.network_generation = weights.generation;
+        if (storage.stack.network_generation == weights.generation) return;
+        storage.stack.network_generation = weights.generation;
         storage.cache.clear();
         self.finny_ready = false;
     }
 
     inline fn current(self: *const NNUE) *Accumulator {
-        return &self.storage.?.frames[self.depth];
+        return &self.storage.?.stack.frames[self.depth];
     }
 
     inline fn frame_state(self: *const NNUE) *FrameState {
-        return &self.storage.?.states[self.depth];
+        return &self.storage.?.stack.states[self.depth];
     }
 
     pub fn accumulator(self: *NNUE, pos: *const position.Position) *const Accumulator {
@@ -249,12 +362,16 @@ pub const NNUE = struct {
         self.recording = true;
     }
 
-    pub inline fn commit(self: *NNUE, pos: *const position.Position, comptime mover: types.Color, king_moved: bool) void {
+    pub inline fn commit(self: *NNUE, pos: *const position.Position, comptime mover: types.Color, king_moved: bool, gives_check: bool) void {
         self.recording = false;
         if (comptime weights.NUM_INPUT_BUCKETS > 1) {
             if (king_moved) self.flag_king_bucket_change(pos, mover);
         }
-        if (self.storage.?.cache.get(pos.hash) == null) self.materialize(pos);
+        if (!gives_check and self.storage.?.cache.get(pos.hash) == null) self.materialize(pos);
+    }
+
+    pub inline fn prefetch_evaluation(self: *const NNUE, key: u64) void {
+        self.storage.?.cache.prefetch(key);
     }
 
     pub inline fn pop(self: *NNUE) void {
@@ -264,8 +381,8 @@ pub const NNUE = struct {
     fn rebase(self: *NNUE, pos: *const position.Position) void {
         self.materialize(pos);
         const storage = self.storage.?;
-        storage.frames[0] = storage.frames[self.depth];
-        storage.states[0] = .fresh;
+        storage.stack.frames[0] = storage.stack.frames[self.depth];
+        storage.stack.states[0] = .fresh;
         self.depth = 0;
     }
 
@@ -315,34 +432,40 @@ pub const NNUE = struct {
 
     fn materialize_perspective(self: *NNUE, pos: *const position.Position, comptime perspective: types.Color) void {
         const p = @backingInt(perspective);
-        const states = &self.storage.?.states;
+        const states = &self.storage.?.stack.states;
         var base: usize = self.depth;
         // Frame 0 is always computed or marked for a rebuild, which ends the walk down.
         while (!states[base].computed[p]) : (base -= 1) {
             if (states[base].rebuild[p]) {
                 self.rebuild_perspective(pos, perspective);
                 states[self.depth].computed[p] = true;
+                // The parent too, so that the siblings of this position are updated and not rebuilt.
+                if (base < self.depth) self.apply_frame(.backward, self.depth, perspective, king_bucket_state(pos, perspective));
                 return;
             }
         }
         if (base == self.depth) return;
         const king = king_bucket_state(pos, perspective);
-        for (base + 1..@as(usize, self.depth) + 1) |frame| self.apply_frame(frame, perspective, king);
+        for (base + 1..@as(usize, self.depth) + 1) |frame| self.apply_frame(.forward, frame, perspective, king);
     }
 
-    fn apply_frame(self: *NNUE, frame: usize, comptime perspective: types.Color, king: KingBucketState) void {
+    /// Computes `frame` from the one below it, or backward, by taking the move of `frame` back, the one below from `frame`.
+    fn apply_frame(self: *NNUE, comptime direction: enum { forward, backward }, frame: usize, comptime perspective: types.Color, king: KingBucketState) void {
         const storage = self.storage.?;
-        const changes = &storage.states[frame];
-        const dst = storage.frames[frame].perspective(perspective);
-        const src = storage.frames[frame - 1].perspective(perspective);
+        const changes = &storage.stack.states[frame];
+        const before = storage.stack.frames[frame - 1].perspective(perspective);
+        const after = storage.stack.frames[frame].perspective(perspective);
         inline for (MOVE_SHAPES) |shape| {
             if (changes.add_count == shape.added and changes.sub_count == shape.removed) {
-                var add_rows: [shape.added]usize = undefined;
-                var sub_rows: [shape.removed]usize = undefined;
-                inline for (&add_rows, changes.adds[0..shape.added]) |*row, feature| row.* = feature_index_pov(feature.piece, feature.square, perspective, king);
-                inline for (&sub_rows, changes.subs[0..shape.removed]) |*row, feature| row.* = feature_index_pov(feature.piece, feature.square, perspective, king);
-                apply_rows(shape.added, shape.removed, dst, src, add_rows, sub_rows);
-                changes.computed[@backingInt(perspective)] = true;
+                var added_rows: [shape.added]usize = undefined;
+                var removed_rows: [shape.removed]usize = undefined;
+                inline for (&added_rows, changes.adds[0..shape.added]) |*row, feature| row.* = feature_row(feature.piece, feature.square, perspective, king);
+                inline for (&removed_rows, changes.subs[0..shape.removed]) |*row, feature| row.* = feature_row(feature.piece, feature.square, perspective, king);
+                switch (direction) {
+                    .forward => apply_rows(shape.added, shape.removed, after, before, added_rows, removed_rows),
+                    .backward => apply_rows(shape.removed, shape.added, before, after, removed_rows, added_rows),
+                }
+                storage.stack.states[if (direction == .forward) frame else frame - 1].computed[@backingInt(perspective)] = true;
                 return;
             }
         }
@@ -355,7 +478,7 @@ pub const NNUE = struct {
         dst.* = weights.MODEL.layer_1_bias;
         for (pos.mailbox, 0..) |pc, i| {
             if (pc == types.Piece.NO_PIECE) continue;
-            const row = feature_index_pov(pc, @as(types.Square, @fromBackingInt(@intCast(i))), perspective, .{});
+            const row = feature_row(pc, @as(types.Square, @fromBackingInt(@intCast(i))), perspective, .{});
             apply_rows(1, 0, dst, dst, .{row}, .{});
         }
     }
@@ -402,7 +525,7 @@ pub const NNUE = struct {
                 while (added != 0) {
                     const sq_i: usize = @intCast(types.lsb(added));
                     added &= added - 1;
-                    adds[add_n] = feature_index_pov(piece, @as(types.Square, @fromBackingInt(@intCast(sq_i))), perspective, state);
+                    adds[add_n] = feature_row(piece, @as(types.Square, @fromBackingInt(@intCast(sq_i))), perspective, state);
                     add_n += 1;
                 }
 
@@ -410,7 +533,7 @@ pub const NNUE = struct {
                 while (removed != 0) {
                     const sq_i: usize = @intCast(types.lsb(removed));
                     removed &= removed - 1;
-                    subs[sub_n] = feature_index_pov(piece, @as(types.Square, @fromBackingInt(@intCast(sq_i))), perspective, state);
+                    subs[sub_n] = feature_row(piece, @as(types.Square, @fromBackingInt(@intCast(sq_i))), perspective, state);
                     sub_n += 1;
                 }
 
@@ -418,20 +541,7 @@ pub const NNUE = struct {
             }
         }
 
-        const V = @Vector(UPDATE_LANES, i16);
-        const m1 = &weights.MODEL.layer_1;
-        const dst = self.current().perspective(perspective);
-        var i: usize = 0;
-        while (i < weights.HIDDEN_SIZE) : (i += UPDATE_LANES) {
-            var lanes: V = entry.acc[i..][0..UPDATE_LANES].*;
-            // Summed and subtracted once: LLVM miscompiles a row-by-row subtraction here (docs/NNUE.md, "Refresh loop").
-            var removed: V = @splat(0);
-            for (adds[0..add_n]) |row| lanes +%= @as(V, m1[row + i ..][0..UPDATE_LANES].*);
-            for (subs[0..sub_n]) |row| removed +%= @as(V, m1[row + i ..][0..UPDATE_LANES].*);
-            lanes -%= removed;
-            entry.acc[i..][0..UPDATE_LANES].* = lanes;
-            dst[i..][0..UPDATE_LANES].* = lanes;
-        }
+        refresh_rows(&entry.acc, self.current().perspective(perspective), adds[0..add_n], subs[0..sub_n]);
     }
 
     pub inline fn evaluate(self: *NNUE, turn: types.Color, pos: *const position.Position) i32 {

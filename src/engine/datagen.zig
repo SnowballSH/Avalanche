@@ -5,6 +5,7 @@ const platform = @import("../platform.zig");
 const types = @import("../chess/types.zig");
 const utils = @import("../chess/utils.zig");
 const position = @import("../chess/position.zig");
+const hce = @import("hce.zig");
 const search = @import("search.zig");
 const see = @import("see.zig");
 const tt = @import("tt.zig");
@@ -32,6 +33,8 @@ pub const Summary = struct {
     discarded_games: u64 = 0,
     seconds: f64 = 0,
     seed: u64 = 0,
+    /// 1024ths of the network's output in the recorded scores, before the fifty-move counter.
+    network_scale: i32 = hce.DEFAULT_NETWORK_SCALE,
     raw_eval: bool = false,
 };
 
@@ -327,6 +330,7 @@ pub const Worker = struct {
         var s = self.active_searcher(pos.turn);
         s.time_stop = false;
         s.force_thinking = false;
+        s.exact_scores_only = true;
         @atomicStore(bool, &s.shared.stop, false, .monotonic);
 
         const score: i32 = switch (pos.turn) {
@@ -658,6 +662,7 @@ pub const Datagen = struct {
     config: DatagenConfig,
     timer: types.Timer = undefined,
     output_failure: ?anyerror = null,
+    prints_settings: bool = false,
 
     pub fn new(config: DatagenConfig, seed: u64) Datagen {
         return .{ .seed = seed, .config = config };
@@ -672,6 +677,7 @@ pub const Datagen = struct {
         var s = self.output.totals;
         s.seed = self.seed;
         s.raw_eval = self.config.raw_eval;
+        if (s.raw_eval) s.network_scale = 1024;
         s.seconds = @as(f64, @floatFromInt(self.timer.read())) / std.time.ns_per_s;
         return s;
     }
@@ -701,6 +707,7 @@ pub const Datagen = struct {
             return error.OutputNotCreated;
         };
         defer file.close(platform.io);
+        if (self.prints_settings) self.print_banner(num_threads, out_path);
         self.output = .{ .file = file, .positions_target = self.config.positions_target };
         self.timer = types.Timer.start();
 
@@ -731,7 +738,8 @@ pub const Datagen = struct {
         }
     }
 
-    pub fn print_banner(self: *const Datagen, num_threads: usize, out_path: []const u8) void {
+    /// Called once the output file exists: scripts/datagen.sh keeps this text next to the file it names.
+    fn print_banner(self: *const Datagen, num_threads: usize, out_path: []const u8) void {
         const c = self.config;
         const plies_max = c.random_plies_min + c.random_plies_range -| 1;
         const book_plies_max = c.book_random_plies_min + c.book_random_plies_range -| 1;
@@ -739,7 +747,7 @@ pub const Datagen = struct {
         std.debug.print("Format:    {s}\n", .{if (c.format == .viri) "viriformat binpack" else "bulletformat"});
         std.debug.print("Nodes:     {} soft, {} hard\n", .{ c.soft_nodes, c.hard_nodes() });
         std.debug.print("Opening:   {}-{} plies, book {}-{} plies, SEE >= {}\n", .{ c.random_plies_min, plies_max, c.book_random_plies_min, book_plies_max, c.random_move_see_threshold });
-        std.debug.print("Eval:      {s}\n", .{if (c.raw_eval) "raw network output (raweval=true)" else "scaled (raweval=false)"});
+        std.debug.print("Eval:      {s}\n", .{if (c.raw_eval) "raw network output (raweval=true)" else std.fmt.comptimePrint("network output scaled by {d}/1024 (raweval=false)", .{hce.DEFAULT_NETWORK_SCALE})});
         std.debug.print("TT:        {} MB per side per worker\n", .{c.datagen_tt_mb});
         std.debug.print("Threads:   {}\n", .{num_threads});
         std.debug.print("Positions: {}\n", .{c.positions_target});

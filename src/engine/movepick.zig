@@ -198,8 +198,8 @@ pub const MovePicker = PickerOver(SearchContext, NATIVE_BLOCK_LEN);
 
 const SearchContext = struct {
     const Self = @This();
-    const ContinuationEntry = i16;
-    const ContinuationTable = [64][64]ContinuationEntry;
+    const ContinuationTable = search.PieceToHistory;
+    const ContinuationEntry = std.meta.Child(std.meta.Child(ContinuationTable));
     const CONTINUATION_WEIGHT_NAMES = [search.CONTINUATION_PLIES_AGO.len][]const u8{ "ContHistWeight1", "ContHistWeight2", "ContHistWeight4" };
 
     searcher: *search.Searcher,
@@ -207,7 +207,8 @@ const SearchContext = struct {
     hashmove: types.Move,
     killers: [2]types.Move,
     counter_move: types.Move,
-    history: *const [64][64]i32,
+    history: *const search.QuietHistory,
+    pawn_history: *const search.PieceToHistory,
     continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable,
     continuation_weights: [search.CONTINUATION_PLIES_AGO.len]i32,
 
@@ -219,7 +220,7 @@ const SearchContext = struct {
                 if (ply < plies_ago + 1) continue;
                 const prev = searcher.move_history[ply - plies_ago - 1];
                 if (prev.to_u16() == 0) continue;
-                table.* = &searcher.continuation[searcher.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to];
+                table.* = &searcher.move_histories.continuation[searcher.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to];
             }
         }
         const last = if (ply > 0) searcher.move_history[ply - 1] else types.Move.empty();
@@ -229,7 +230,8 @@ const SearchContext = struct {
             .hashmove = hashmove,
             .killers = searcher.killer[ply],
             .counter_move = if (ply >= 1) searcher.counter_moves[@backingInt(pos.turn)][last.from][last.to] else types.Move.empty(),
-            .history = &searcher.history[@backingInt(pos.turn)],
+            .history = &searcher.move_histories.main[@backingInt(pos.turn)],
+            .pawn_history = searcher.pawn_history_of(pos),
             .continuations = continuations,
             .continuation_weights = .{ parameters.ContHistWeight1, parameters.ContHistWeight2, parameters.ContHistWeight4 },
         };
@@ -274,10 +276,12 @@ const SearchContext = struct {
             return .{ .score = bonus + SORT_COUNTER_MOVE };
         }
 
-        var quiet_score = bonus + SORT_QUIET + self.history[move.from][move.to];
+        var quiet_score = bonus + SORT_QUIET + search.quiet_history_entry(self.history, pos.threatened, move).*;
+        const piece = pos.mailbox[move.from].pure_index();
+        quiet_score += self.pawn_history[piece][move.to];
         for (self.continuations, self.continuation_weights) |continuation, weight| {
             const table = continuation orelse continue;
-            quiet_score += @divTrunc(@as(i32, table[move.from][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
+            quiet_score += @divTrunc(@as(i32, table[piece][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
         }
         return .{ .score = quiet_score };
     }
@@ -316,7 +320,7 @@ const SearchContext = struct {
         for (CONTINUATION_WEIGHT_NAMES) |weight_name| {
             greatest_continuation += @divTrunc(-std.math.minInt(ContinuationEntry) * greatest_setting(weight_name), CONT_HIST_WEIGHT_SCALE);
         }
-        const greatest_quiet = SORT_QUIET + greatest_history + greatest_continuation;
+        const greatest_quiet = SORT_QUIET + 2 * greatest_history + greatest_continuation;
         const greatest_before_bonus = @max(SORT_WINNING_CAPTURE + greatest_capture, SORT_KILLER_1, SORT_KILLER_2, SORT_COUNTER_MOVE, greatest_quiet);
         if (least_bonus + SORT_HASH <= greatest_bonus + greatest_before_bonus) {
             @compileError("a move can score as high as the hash move, which the picker returns first without comparing scores");

@@ -25,6 +25,7 @@ architecture is still recognised and named as such; a file larger than both is n
 
 Code: `src/engine/nnue.zig` (accumulators), `src/engine/nnue/eval_cache.zig`,
 `src/engine/nnue/arch.zig` (what the accumulators and both heads share),
+`src/engine/nnue/compact_rows.zig` (the feature weights as the updates read them),
 `src/engine/nnue/head_single.zig`, `src/engine/nnue/head_multi.zig`, `src/engine/weights.zig`
 (file layouts, loading), `src/engine/nnue/parity.zig` (the float forward pass, random networks and
 the `nnue-` commands, see "Parity"), `training/src/main.rs` and `training/src/multilayer.rs`
@@ -73,19 +74,20 @@ same position: a quiescence node that fails low without a best move is not store
 transposition table, quiescence evaluates before it probes the table, razoring hands a node that
 was just evaluated to quiescence, and every re-search and every new iteration walks over the
 leaves of the one before. Of the 12.57M network evaluations of a `bench` run, 4.70M (37.4%) were of
-a position evaluated earlier in the run. So every `Position` keeps a direct-mapped table of 2^17
-outputs, 1 MiB. A helper thread has one such position, the root position of its `Searcher`. The
+a position evaluated earlier in the run. So every `Position` keeps a direct-mapped table of 2^20
+outputs, 8 MiB (2^17 and 1 MiB in the wasm build). A helper thread has one such position, the root position of its `Searcher`. The
 main thread searches the position it is given (the UCI layer's, or that of `bench` or datagen),
-and its `Searcher` owns a root position as well, with a cache it does not use. An entry is 8
+and its `Searcher` owns a root position as well, with a cache it does not use and whose memory is
+therefore never touched: a vacant entry is all zeros, like a new block. An entry is 8
 bytes: the output in 20 bits and 44 further bits of the Zobrist hash. The largest output any head
 can produce is ±207212 (the single-layer head with weights no trained network has, see there),
-and the most negative 20-bit value is never an output: it marks an entry that holds nothing. The
-slot is the low 17 bits of the hash (the transposition table uses the high
-ones), so 61 bits of the hash decide a hit, against the 32 key bits and the index of the
-transposition table. The evaluations are therefore those of the head except when two positions
-agree in those 61 bits, about once in 2^44 probes that land on another position's entry. The
+and the most negative 20-bit value is never an output: outputs are stored relative to it, so that
+0 marks an entry that holds nothing. The slot is the low 20 bits of the hash (the transposition
+table uses the high ones), so all 64 bits of the hash decide a hit, against the 32 key bits and
+the index of the transposition table. The evaluations are therefore those of the head except when
+two positions have the same hash, about once in 2^44 probes that land on another position's entry. The
 side-to-move key is folded into the hash when the output is asked for the side not to move. The
-scaling the search applies to the output (`EvalScale`, material, the fifty-move counter) comes
+scaling the search applies to the output (`EvalScale`, 860/1024, the fifty-move counter) comes
 after the cache, because the counter is not part of the hash. A cache belongs to the network it
 was filled with: `weights.generation` changes with every network that becomes active, and a
 position whose evaluation is rebuilt under another generation clears its cache and its Finny
@@ -104,19 +106,46 @@ net.
 | `bench` (depth 14, 15.5M nodes) | 14.1% | 17.8% | 23.1% | 29.8% | 34.6% | 36.5% | 37.4% |
 | the same positions to depth 18 (91.0M nodes) | | | | 22.5% | 27.9% | | |
 
+The table had 2^17 entries until its slot was fetched ahead of the probe. `commit` looks a position
+up as soon as the move is played, and on a Neoverse N1, where a table of 1 MiB fills the
+second-level cache, 6% of the search was spent waiting for that one load. `prefetch_child` now asks
+for the slot together with the transposition-table entry, before the move is played, and the entries
+of the correction histories are asked for when a node is entered. With the wait hidden, a larger
+table costs nothing and hits more often. Time per node against the build without prefetches, same
+trees, six positions searched for 700,000 nodes with a 16 MiB hash:
+
+| Entries | 2^17 | 2^18 | 2^19 | 2^20 |
+|---|---|---|---|---|
+| slot prefetched | -2.2% | -4.2% | -6.1% | |
+| corrections prefetched too | -3.3% | | -8.2% | -9.4% |
+
+The standard errors are 0.2 to 0.4%. The rows were measured against each other and chained; the
+last figure is a direct comparison. Not timed on x86-64.
+
+`negamax` asks before it decides whether to prune the move, which gives the fetch the time of the
+exchange evaluation: another -1.5% (se 0.25), although some fetches are for moves that are then
+pruned. The same step in `quiescence_search`, and fetching for the hash move before the moves are
+generated, showed nothing (-0.5% and -0.3%, se 0.5) and were left out.
+
 **Lazy updates.** `push` (first thing in `play_move`) opens a frame, `toggle`, `move` and `capture`
 record the piece changes in it, and `commit` closes it; for a king move it compares the bucket and
 mirror side of the king's old and new square and marks that perspective for a rebuild if they
 differ. `commit` then looks the new position up in the evaluation cache. If its evaluation is
 there, the frame is left as a record: nothing is computed, and nothing will be unless a
-descendant needs it. Otherwise the frame's accumulators are computed at once.
+descendant needs it. The same goes for a move that gives check: the search does not evaluate a
+position in check, so such a position is never in the cache either, and its accumulators used to
+be computed on every visit. Otherwise the frame's accumulators are computed at once.
 
 Bringing a perspective of the current frame up to date walks down the stack to the nearest frame
 that holds this perspective and applies the recorded changes frame by frame on the way back up,
 so the frames in between are computed as well and the next evaluation in that subtree starts from
 them. If the walk meets a frame marked for a rebuild first, the perspective is rebuilt for the
 current position from the Finny table instead: the frames in between have nothing to continue
-from, and the pieces of an earlier frame are no longer known. The bottom frame always holds its
+from, and the pieces of an earlier frame are no longer known. The frame just below is then computed
+from the current one by taking its move back. Without that every sibling of the position was
+rebuilt again: 1.01M of the 1.74M rebuilds of a `bench` run were for a king move further up the
+line, and 0.15M are left. They were cheap ones, 2 to 4 rows each, so the gain is small: -0.3% time
+per node (se 0.2) on a Neoverse N1. The bottom frame always holds its
 accumulators or is marked for a rebuild, which ends the walk. A piece changed outside a move
 (`add_piece` on a position being set up) marks the current frame for a rebuild of both
 perspectives. When the stack is full, the current frame is computed and moved to the bottom. An
@@ -150,13 +179,48 @@ transposition-table entry to come from memory whatever else it does. A move with
 changes (castling, en passant, promotion) is one pass per perspective where it used to be one per
 change; such moves are 0.7% of the frames.
 
-Tried and left out: prefetching the cache slot when the search prefetches the transposition-table
-entry, before the move is played (a Zen 5 server CPU: `bench` +0.5%, the 3 s searches -0.3%,
-within the noise of that measurement), and 16-byte entries with the whole key (the fourth row of
+These measurements are older than the prefetch of the slot and the table of 2^20 entries. On the Zen 5
+server CPU the prefetch alone had shown nothing with 2^17 entries (`bench` +0.5%, the 3 s searches
+-0.3%). Tried and left out: 16-byte entries with the whole key (the fourth row of
 the table against the fifth: the smaller table stays in the caches better). The measurements were
 taken with 24 output bits and 40 hash bits in an entry.
 
-**Refresh loop.** The rebuild sums the removed rows with additions and subtracts that sum once,
+**Compact feature rows.** An update waits for memory, not for arithmetic: the hottest instructions
+of an update and of a rebuild are the loads of the weight rows, which come from all over a 24 MiB
+table. Of the 12,582,912 feature weights of Dianguang-5 only 46,484 (0.37%) do not fit an `i8`, and
+no row has more than 31 of them. `src/engine/nnue/compact_rows.zig` therefore keeps a second form of
+the table, built whenever a network is installed: each row is 1024 `i8`, the weight clamped to that
+range, followed by a list of corrections (column and what the clamping took off). An update adds the
+widened bytes and then applies the corrections of its rows, so the accumulators are the same to the
+bit. A row is 17 cache lines in the usual case (up to 15 corrections share the line of their count)
+where it was 32. The form costs 14.3 MiB, shared by all threads.
+
+A rebuild writes its result to two places, the Finny table and the current frame. The corrections
+are applied to the table's copy and each result is stored in both, instead of running the list once
+for each. The rebuild also turns its row numbers into pointers before the loop over the lanes, which
+otherwise multiplies every row number by the size of a row again for each group of lanes.
+
+A row holds at most `MAX_CORRECTIONS` (47) corrections. If a network has a row that needs more,
+the second table is freed, `weights.compact` stays null and the updates read the `i16` rows of the
+file as before; the wasm build always does, to save the memory. The engine does not say so in a
+search; `nnue-speed`, `nnue-parity` and `scripts/install_net.sh` do. Dianguang-1, the single-layer
+network, has a row with 85 and always takes the `i16` rows.
+
+On a two-core Neoverse N1 the time per node falls by 10.3% (11.5% more nodes per second), measured on
+the same nodes: 181 positions from fast games to depth 12, both binaries at once, one per core, and
+again with the cores exchanged. A binary against itself differs by 1.2% in that test. `bench`, two
+rounds of the same kind, had shown +11.8% and +16.0%. The x86-64 paths have been compiled, not timed.
+
+**Refresh loop.** A rebuild applies 6.8 rows on average (`bench`, 11 updates to one rebuild), and they are
+the rows of a king bucket that is seldom visited: a row took more than twice as long as in an update. A
+row is too short for the hardware prefetcher to be of much help, so the loop fetches every row
+`LINES_AHEAD` cache lines ahead of the sums. On a Neoverse N1 a rebuild takes 20% less time with it, a node of the search 1.6%.
+The x86-64 build has been compiled, not timed.
+Fetching whole rows at once gains nothing. The same in an update, whose rows are in the caches more
+often, takes 3% off the updates and nothing measurable off the search. Keeping several accumulators for each king bucket and starting from the
+nearest was counted and not written: two save 0.8 of the 6.8 rows, four save 1.4.
+
+The rebuild sums the removed rows with additions and subtracts that sum once,
 instead of subtracting row by row. With Zig 0.17.0 (LLVM 22) and an Apple CPU model, a loop of
 unknown length that subtracts into a vector is unrolled into four partial sums that are then
 combined with the wrong sign, so the row-by-row form gives wrong accumulators in `fast` builds
@@ -345,7 +409,7 @@ network of it was ever used.
 The engine compares all 64 bytes, except the L1 shift, with the header of its own architecture,
 and requires the shift to be at most 7. Whenever a network becomes the active one, embedded or
 loaded with `EvalFile`, the engine derives `head_multi.Prepared` from it: the shift, and the L2
-weights in the order the `pairs` path below multiplies them. A file that does not
+weights in the layout of the L2 path of the build (`wide` reads them from the network). A file that does not
 start with `AVALNNUE` is not a multi-layer network: `WrongArchitecture` if it has exactly the size
 of a single-layer file, `NotANetwork` otherwise. One that starts with it but differs later is
 `UnsupportedHeader`. A single-layer file has no header: its first bytes are
@@ -411,6 +475,8 @@ paths are NEON. The paths are chosen at compile time from the target's features:
 | | `portable` | anything else, Debug | widening `@Vector` multiply |
 | L2 | `pairs` | x86 (SSE2, AVX2 or AVX-512BW) | `pmaddwd` |
 | | | wasm simd128 | `i32x4.dot_i16x8_s` |
+| | `split` | AArch64 with dotprod | `sdot` |
+| | `long` | AArch64 without dotprod | `smlal` |
 | | `wide` | anything else, Debug | `@Vector` i32 multiply |
 | dual activation, L3 | | all | `@Vector` i32 |
 
@@ -466,10 +532,20 @@ the result does not depend on the target:
   micro-operations on Intel). An activation is at most 8192 and a weight at most 2047, so both fit
   an i16 and the sum of two products fits an i32. L1 output `j` contributes two L2 inputs, its
   CReLU value and its square, so `Prepared` stores their weights side by side for each L2 output,
-  and one `pmaddwd` with the pair `(value, square)` in every lane adds both. AArch64 gains nothing
-  from it (`smlal` handles as many lanes as `mla`), and keeps the i32 multiplies. About 12 of the
+  and one `pmaddwd` with the pair `(value, square)` in every lane adds both. About 12 of the
   16 L1 outputs are non-zero on the bench positions, too many for skipping the zeros to pay for
   the unpredictable loop.
+
+- **L2, `split`.** `sdot` makes 16 byte products where `smlal` makes four of 16 bits, but an
+  activation has 14 bits and a weight 12. Both are split into a multiple of 128 and a rest that fit
+  an i8 (`c = 128 * c1 + c0` with `c0` in 0..127, `w = 128 * w1 + w0` with `w0` in -64..63), and
+  `c * w = c0 * w0 + 128 * (c1 * w0 + c0 * w1) + 16384 * c1 * w1`. That is four byte products for
+  one, summed in three registers per four outputs and combined at the end. The sums cannot overflow
+  before that: a sum of 64 byte products is below 2^20. `Prepared` stores the two parts of the
+  weights by groups of four inputs. On a Neoverse N1 `sdot` runs twice per cycle, `smlal` once.
+- **L2, `long`.** `smlal` multiplies i16 lanes into i32 sums, four at a time like the i32 `mla`,
+  but a Neoverse N1 starts one `smlal` per cycle and one `mla` of four lanes every two cycles
+  (measured: 1.01 and 0.50 per cycle). `Prepared` stores the weights as i16, column by column.
 
 ### Performance
 
@@ -509,8 +585,8 @@ dense network timed the way the first line is, before and after:
 - **Pairwise, 64 ns to 48 ns.** It clamped both factors, multiplied, added and shifted in 16 bits.
 - L2 and L3 are unchanged, 26 to 29 ns.
 
-A later change (the `pairs` L2 and the wasm paths) left the M4 where it was, since AArch64 keeps
-the `wide` L2: 150 ns per evaluation on Dianguang-3, the default net at the time (84.6 of 256
+A later change (the `pairs` L2 and the wasm paths) left the M4 where it was, since AArch64 kept
+the `wide` L2 then: 150 ns per evaluation on Dianguang-3, the default net at the time (84.6 of 256
 blocks non-zero; pairwise 33 ns, L1 63 ns of which the search 17 ns, L2 and L3 29 ns). It is for
 x86 and wasm. A Zen 4 server CPU, the same net, three alternating runs, node counts and checksums
 equal:
@@ -585,7 +661,8 @@ the measurement that decided it:
   78.0, and exchanging outputs between blocks for as long as it helps (three million tries, 1300
   kept) to 70.7. That is 17% of the L1 products, 7 to 10 ns of an evaluation on the machines
   above, 1 to 1.3% in nodes per second, for a second version of every network file. It belongs
-  in the step that writes a network, not in the engine.
+  in the step that writes a network, not in the engine: `nnue-reorder` does it for a finished
+  file, see "Neuron order" below.
 - **A search step of 16 blocks** (one mask, two table lookups; one `vptestmd` with AVX-512, one
   `bitmask` on wasm after narrowing). The search alone was 4 ns slower on a Zen 4 server CPU at
   256 and at 512 bits (24.4 to 28.2 and 19.8 to 24.2 ns), the same on the M4, and changed nothing
@@ -597,8 +674,28 @@ the measurement that decided it:
 
 - **Partial sums in the `pairs` L2**, four of them: 18.4 to 18.7 ns on the Zen 4 server CPU at
   512 bits (where LLVM merges `pmaddwd` and the addition into `vpdpwssd`), 19.4 to 19.8 at 256.
-- **16-bit L2 weights on AArch64** (`smlal`, half the weight loads): 28.3 ns against 29.2, and no
-  more nodes per second. L2 there is limited by the multiplier, not by loads.
+- **16-bit L2 weights on AArch64** (`smlal`, half the weight loads) were left out at first: 28.3 ns
+  against 29.2 on the M4, and no more nodes per second. On a two-core Neoverse N1 L2 and L3 take
+  127 ns instead of 230 and a whole evaluation 613 ns instead of 710. The `split` L2 takes 97 ns
+  there and a whole evaluation 587 ns; searches take 2.5% less time per node than with `smlal`. It
+  has not been timed on the M4. `smlal` serves the AArch64 processors without `sdot`.
+- **Unrolling the pairwise step four times**: 153.5 ns against 151 on the Neoverse N1.
+
+### Neuron order
+
+The first layer works on blocks of four activations and skips a block only if all four are zero. In
+Dianguang-5 about 97 of the 1024 activations are non-zero, but they fall into 83 of the 256 blocks:
+which neurons share a block is an accident of training. Exchanging two neuron pairs changes nothing
+in the evaluation as long as their feature weights, their biases and their first-layer weights move
+together, so the order is free, and the best one puts neurons that are active together into one block.
+
+`Avalanche nnue-reorder <net> <positions> <out>` (`src/engine/nnue/neuron_order.zig`) finds such an
+order: it records which neurons are active on the positions, fills the blocks greedily and then
+exchanges random pairs as long as that does not cost more. It writes the network only if every
+position still has the same evaluation. On 17,622 positions of the engine's own games it takes
+Dianguang-5 from 83.3 to 68.6 non-zero blocks; fitted on 14,097 of them, 83.0 to 68.5 on the others.
+On a Neoverse N1 the time per node falls by 1.9% (`bench` searches the same tree). Every net gains
+from it once, after training.
 
 ### Accumulator kernels
 
@@ -667,9 +764,9 @@ On Apple Silicon the x86 paths up to AVX2 run under Rosetta: add `-Dtarget=x86_6
 
 | Build | Pairwise | L1 | L2 | Executed |
 |---|---|---|---|---|
-| Apple Silicon | `umull` | `sdot` | `wide` | yes, natively |
-| AArch64 without dotprod (`-Dcpu=generic`, `-Dcpu=apple_m4-dotprod`) | `umull` | `extadd` | `wide` | yes, natively |
-| AArch64 with SVE (`-Dcpu=neoverse_v1`) | `umull` | `sdot` | `wide` | in CI only, by the native build of the job `tiers` when its AArch64 runner has SVE: the same NEON code as on Apple Silicon. No development machine has SVE |
+| Apple Silicon | `umull` | `sdot` | `split` | yes, natively |
+| AArch64 without dotprod (`-Dcpu=generic`, `-Dcpu=apple_m4-dotprod`) | `umull` | `extadd` | `long` | yes, natively |
+| AArch64 with SVE (`-Dcpu=neoverse_v1`) | `umull` | `sdot` | `split` | in CI only, by the native build of the job `tiers` when its AArch64 runner has SVE: the same NEON code as on Apple Silicon. No development machine has SVE |
 | x86 AVX2 (`haswell`) | `mulhrs`, 256 bits | `maddubs`, 256 bits | `pairs`, 256 bits | yes, under Rosetta and on a Zen 4 server CPU |
 | x86 SSSE3 (`nehalem`) | `mulhrs`, 128 bits | `maddubs`, 128 bits | `pairs`, 128 bits | yes, under Rosetta and on a Zen 4 server CPU |
 | x86 SSE2 (`x86_64`) | `portable` | `portable` | `pairs`, 128 bits | yes, under Rosetta and on a Zen 4 server CPU |
@@ -846,6 +943,29 @@ whenever one of the builders gains a wdl-adjust, datapoint-weight, win-rate-mode
 option, and whenever the bullet revision changes; the three lower-level bullet crates in
 `training/Cargo.toml` stay on the revision of `bullet` itself.
 
+### From a checkpoint to the default network
+
+The trainer writes the file the engine reads, and nothing in it depends on how the engine speeds up the
+inference: the compact rows and the prepared head are made from it when a network is installed. The steps
+from a multi-layer checkpoint to a release:
+
+1. `Avalanche nnue-parity <checkpoint>/quantised.bin` ("Parity"). Its line `compact feature rows` should say
+   `yes`. If a single row has more than 47 weights outside an `i8`, the engine uses the 16-bit rows for all of
+   them ("Compact feature rows"): the same evaluations, but for a network like Dianguang-5 about 11% more time
+   per node. Then raise `MAX_CORRECTIONS` in `src/engine/nnue/compact_rows.zig` in steps of 16, each one more
+   cache line a row, and measure: a network with many such weights in every row need not gain. Dianguang-1 has
+   20 a row on average, against 4 in Dianguang-5, and was no faster with 95 corrections.
+2. `Avalanche nnue-reorder <checkpoint>/quantised.bin <positions> <out>` ("Neuron order"), with some thousand
+   positions of the engine's games, one FEN per line. Same evaluations, about 2% less time per node. `<out>` must
+   not exist. To install the result, name it `quantised.bin` in a directory of its own: the directory's name
+   becomes the name of the network.
+3. `Avalanche netscale` (docs/DATAGEN.md) against the network it replaces. The margins of the search are fixed
+   numbers of centipawns, so an SPRT of a network with another scale needs the `EvalScale` it prints.
+4. `scripts/install_net.sh <directory>` makes it the default and refreshes the bench count. If the SPRT ran with
+   an `EvalScale` other than the default, make that value `DEFAULT_EVAL_SCALE` in `src/engine/hce.zig` first, or
+   the release plays with another scale than the one that was tested.
+5. If the network stays, refit the win-rate model (docs/UCI.md, "Win-rate model").
+
 ### Fine-tuning from a shipped net
 
 `TRAIN_INIT_NET=<path to .nnue>` starts a single-layer run from the weights of a quantised net file
@@ -914,15 +1034,18 @@ one.
 
 ## Parity
 
-Three commands of the engine binary, available in every build:
+Four commands of the engine binary, available in every build:
 
 ```
 Avalanche nnue-parity <net> [positions|bench] [verbose]
 Avalanche nnue-random <out> [seed] [full] [sparse]
+Avalanche nnue-reorder <net> <positions> <out>
 Avalanche nnue-speed
 ```
 
 Any other name that starts with `nnue-` prints the usage and exits with status 1.
+
+`nnue-reorder` is described under "Neuron order" above.
 
 `nnue-parity` reads a multi-layer file and, for each position (the bench positions by default),
 rebuilds both accumulators from the file and evaluates the head three ways:
@@ -1068,7 +1191,7 @@ rounding of the weights, now at 116 levels for L1.
 
 `nnue-parity` prints a net's L1 shift and the largest stored weight of each layer against its
 limit, and the trainer prints the largest float weight of each section, and the shift, at every
-save. If a fully trained net still shows a large last row with `l1w` near 127 levels, the next
+save. `nnue-parity` also says whether the feature weights fit the compact rows. If a fully trained net still shows a large last row with `l1w` near 127 levels, the next
 step is quantisation-aware training of L1, not more bits.
 
 Then build the engine from that file (`zig build --release=fast -Dnet=...`) and run

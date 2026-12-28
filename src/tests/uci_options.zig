@@ -254,7 +254,7 @@ fn static_eval(pos: *position.Position) i32 {
 
 const DEFAULT_EVAL_SCALE_REQUEST = comptimePrint("name EvalScale value {d}", .{hce.DEFAULT_EVAL_SCALE});
 
-test "options: the default EvalScale leaves every evaluation unchanged" {
+test "options: setting the default EvalScale again restores every evaluation" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -266,13 +266,13 @@ test "options: the default EvalScale leaves every evaluation unchanged" {
         const before = static_eval(f.pos);
         try f.set("name EvalScale value 700");
         try f.set(DEFAULT_EVAL_SCALE_REQUEST);
-        try expectEqual(raw, hce.scale_network_output(raw));
+        try expectEqual(@divTrunc(raw * hce.DEFAULT_EVAL_SCALE, hce.EVAL_SCALE_UNIT), hce.scale_network_output(raw));
         try expectEqual(raw, support.network_output(f.pos));
         try expectEqual(before, static_eval(f.pos));
     }
 }
 
-test "options: EvalScale 800 scales the network output to exactly raw * 800 / the default scale" {
+test "options: EvalScale 800 scales the network output to exactly raw * 800 / 1000" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -286,7 +286,7 @@ test "options: EvalScale 800 scales the network output to exactly raw * 800 / th
         negative += @intFromBool(raw < 0);
 
         try f.set("name EvalScale value 800");
-        try expectEqual(@divTrunc(raw * 800, hce.DEFAULT_EVAL_SCALE), hce.scale_network_output(raw));
+        try expectEqual(@divTrunc(raw * 800, hce.EVAL_SCALE_UNIT), hce.scale_network_output(raw));
         try expectEqual(raw, support.network_output(f.pos));
         const scaled = static_eval(f.pos);
         try expect(@abs(scaled) <= @abs(unscaled));

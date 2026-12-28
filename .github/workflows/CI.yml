@@ -131,7 +131,7 @@ jobs:
         run: |
           if grep -q -w sve /proc/cpuinfo; then
             zig build --release=fast -Dversion="$VERSION"
-            bash scripts/verify_binary.sh zig-out/bin/Avalanche "128-bit vectors, pairwise umull, L1 sdot, L2 wide"
+            bash scripts/verify_binary.sh zig-out/bin/Avalanche "128-bit vectors, pairwise umull, L1 sdot, L2 split"
           else
             echo "::notice::this runner has no SVE: the SVE-enabled native build was not executed"
           fi

@@ -9,14 +9,17 @@ pub inline fn is_near_mate(score: i32) bool {
     return score >= MateScore - MaxMate or score <= -MateScore + MaxMate;
 }
 
-pub const DEFAULT_EVAL_SCALE: i32 = 1000;
+pub const EVAL_SCALE_UNIT: i32 = 1000;
+
+/// The scale the default network was tested with, `EVAL_SCALE_UNIT` for its output as it is.
+pub const DEFAULT_EVAL_SCALE: i32 = EVAL_SCALE_UNIT;
 pub const MIN_EVAL_SCALE: i32 = 500;
 pub const MAX_EVAL_SCALE: i32 = 2000;
 
 pub var eval_scale: i32 = DEFAULT_EVAL_SCALE;
 
 pub inline fn scale_network_output(raw: i32) i32 {
-    return @divTrunc(raw * eval_scale, DEFAULT_EVAL_SCALE);
+    return @divTrunc(raw * eval_scale, EVAL_SCALE_UNIT);
 }
 
 pub inline fn network_evaluates(pos: *const position.Position) bool {
@@ -334,6 +337,32 @@ pub inline fn distance_eval(pos: *position.Position, comptime white_winning: boo
 
 pub const EvalMode = enum { scaled, raw };
 
+/// 1024ths of the network's output that the search sees. See docs/SEARCH.md, "Evaluation scale".
+const EVAL_SCALE: i32 = 860;
+
+/// 1024ths of the network's output in the evaluations of a build with its default options, before the fifty-move counter.
+pub const DEFAULT_NETWORK_SCALE: i32 = @divTrunc(EVAL_SCALE * DEFAULT_EVAL_SCALE, EVAL_SCALE_UNIT);
+
+const FIFTY_SCALE: i32 = 5;
+
+/// Part of the fitted win-rate model, so it does not follow the values of the exchange evaluation when those are tuned.
+fn win_rate_model_material(pos: *const position.Position) i32 {
+    const values = .{ .{ types.PieceType.Knight, 308 }, .{ types.PieceType.Bishop, 346 }, .{ types.PieceType.Rook, 521 }, .{ types.PieceType.Queen, 994 } };
+    var material: i32 = 0;
+    inline for (values) |entry| {
+        const piece_type, const value = entry;
+        const pieces = pos.piece_bitboards[types.Piece.new(.White, piece_type).index()] | pos.piece_bitboards[types.Piece.new(.Black, piece_type).index()];
+        material += value * types.popcount(pieces);
+    }
+    return material;
+}
+
+/// A score of the search in the units of the win-rate model, which was fitted when the scale followed the material on the board.
+pub fn in_win_rate_model_units(pos: *const position.Position, score: i32) i32 {
+    const decay = FIFTY_SCALE * @min(pos.history[pos.game_ply].fifty, 100);
+    return @divTrunc(score * (700 + @divTrunc(win_rate_model_material(pos), 32) - decay), EVAL_SCALE - decay);
+}
+
 pub inline fn evaluate_comptime(pos: *position.Position, comptime color: types.Color) i32 {
     return evaluate_mode(pos, color, .scaled);
 }
@@ -397,7 +426,7 @@ pub fn evaluate_mode(pos: *position.Position, comptime color: types.Color, compt
         result = @divTrunc(result, drawish_factor);
     }
 
-    result = @divTrunc(result * (700 + @divTrunc(pos.phase_material(), 32) - @as(i32, @intCast(pos.history[pos.game_ply].fifty)) * 5), 1024);
+    result = @divTrunc(result * (EVAL_SCALE - @as(i32, @intCast(pos.history[pos.game_ply].fifty)) * FIFTY_SCALE), 1024);
 
     return result;
 }

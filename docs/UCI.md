@@ -19,7 +19,7 @@ Otherwise a line whose first word is not one of these commands is ignored.
 
 Without arguments the engine speaks UCI on standard input. A first argument that names a tool runs
 that tool: `bench`; `datagen`, `tbfilter` and `netscale` ([DATAGEN.md](DATAGEN.md)); `nnue-parity`,
-`nnue-random` and `nnue-speed` ([NNUE.md](NNUE.md)).
+`nnue-random`, `nnue-reorder` and `nnue-speed` ([NNUE.md](NNUE.md)).
 
 Any other arguments are UCI command lines, one per argument. They are run in order before standard
 input is read, exactly as if they had been typed first; OpenBench relies on this
@@ -101,7 +101,9 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
   line, as in Stockfish, because only then does the bounded score refer
   unambiguously to the line a GUI displays; a search with limited strength
   keeps several candidate lines and reports none. Shorter searches print
-  only one line per completed iteration (and MultiPV line).
+  only one line per completed iteration (and MultiPV line), and a `lowerbound`
+  line for an iteration that a limit cut off after it had found a better move
+  (docs/SEARCH.md, "An iteration that is cut off").
 - **Network name**: every `go` (and `eval`) starts with
   `info string NNUE evaluation using <name> (<architecture>, <size> MiB)`,
   where `<name>` is the stem of the `-Dnet` file the binary embeds (e.g.
@@ -123,10 +125,10 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
   (`depth seldepth multipv score [wdl] [lowerbound|upperbound] nodes nps hashfull tbhits time pv`),
   which some GUIs require to record PVs.
 - `score cp` is normalized: `cp 100` is the internal score at which the side to move wins half of its
-  games at ply 64 under the engine's win-rate model (139 internal centipawns), as in Stockfish, so
+  games at ply 64 under the engine's win-rate model (139 centipawns of the model), as in Stockfish, so
   evaluations stay comparable across networks. A tablebase win or loss is reported as `50000 - plies` to
-  the conversion, with the sign of the result. `UCI_ShowWDL` permille, the `eval` command and the data
-  written by `datagen` use the internal score. The permille are those of the side to move; a mate or
+  the conversion, with the sign of the result. The `eval` command and the data written by `datagen` use
+  the internal score. The `UCI_ShowWDL` permille are those of the side to move; a mate or
   tablebase score is shown as a certain win or loss and does not go through the model.
 
 ## Win-rate model
@@ -134,6 +136,13 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
 The model (`src/engine/wdl.zig`) is a logistic in the score whose midpoint `a` and width `b` are cubics
 in `min(ply, 240) / 64`. The shipped coefficients were fitted on 13,000 games of the engine at 40+0.4,
 their scores unscaled with the pawn value of the build that played them.
+
+The evaluation scale of those games followed the material on the board, that of the search no longer
+does (docs/SEARCH.md, "Evaluation scale"), so a score is converted with the material and the fifty-move
+counter of the root before it goes through the model or is printed. Scores in PGN files are therefore still in the model's units.
+Those in `datagen` files are internal: a model fitted on data written since then is used without the
+conversion. `SCORE_UNITS` in `src/engine/wdl.zig`, next to the coefficients, says which of the two they
+are; `fit_wdl.py` prints which value belongs to its result.
 
 To refit it for a new network, run `python3 scripts/fit_wdl.py --data '<its training data>/*.viribin'`
 on held-out self-play chunks, or `--format pgn --score-scale <PAWN_VALUE of the build that played the

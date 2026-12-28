@@ -68,8 +68,8 @@ a general register, and a profiler that walks frames is the price.
 |---|---|---|---|
 | `x86_64-linux`, `x86_64-windows` | `x86_64`: SSE2 | portable pairwise and L1, `pairs` L2 | no POPCNT |
 | `x86_64-macos` | `core2`: SSSE3 | `mulhrs`, `maddubs`, `pairs` at 128 bits | no POPCNT |
-| `aarch64-linux`, `aarch64-windows` | `generic`: ARMv8.0 with NEON | `umull`, `extadd` L1, `wide` L2 | no LSE: an atomic operation is a load-exclusive loop |
-| `aarch64-macos` | `apple_m1` | `umull`, `sdot`, `wide` | LSE |
+| `aarch64-linux`, `aarch64-windows` | `generic`: ARMv8.0 with NEON | `umull`, `extadd` L1, `long` L2 | no LSE: an atomic operation is a load-exclusive loop |
+| `aarch64-macos` | `apple_m1` | `umull`, `sdot`, `split` | LSE |
 | `wasm32` | fixed by `build.zig`: `generic` and `simd128` | `mulhrs`, `extadd`, `pairs` | see "WebAssembly features" |
 
 The transposition table takes its entry lock with one atomic OR per store. With LSE (ARMv8.1) that
@@ -115,9 +115,9 @@ probing code, a port of Pyrrhic, whose licence asks for its text in every copy.
 | `x86_64-{linux,windows,macos}-v3` | `x86_64_v3` | 256 bits, `mulhrs`, `maddubs`, `pairs` | AVX2, BMI2: Haswell and later, Zen 1 to Zen 3, and AVX-512 CPUs before Ice Lake |
 | `x86_64-{linux,windows}-avxvnni` | `x86_64_v3+avxvnni` | 256 bits, `mulhrs`, `dpbusd` (VEX), `pairs` | Alder Lake and later without AVX-512 |
 | `x86_64-{linux,windows}-avx512` | `x86_64_v4+avx512vnni+avx512vbmi+avx512vbmi2+avx512bitalg+avx512vpopcntdq-prefer_256_bit` | 512 bits, `mulhrs`, `dpbusd`, `pairs`, `vpcompressb` search | Zen 4 and later, Ice Lake, Tiger Lake, Rocket Lake, Sapphire Rapids and later |
-| `aarch64-{linux,windows}` | `generic` | 128 bits, `umull`, `extadd`, `wide` | every CPU without the dot product: Cortex-A53, A57, A72, A73 (Raspberry Pi 3 and 4), and the first ARMv8.2 cores, Cortex-A55 r0 and A75 (Snapdragon 845 and 850), Carmel (Jetson Xavier) |
-| `aarch64-{linux,windows}-dotprod` | `generic+v8_2a+dotprod` | 128 bits, `umull`, `sdot`, `wide`; LSE | `asimddp` and `atomics` in `/proc/cpuinfo`: Cortex-A76 and later (Raspberry Pi 5), Neoverse N1 and later, Snapdragon 855 / 8cx and later, Apple Silicon under Linux |
-| `aarch64-macos` | `apple_m1` | 128 bits, `umull`, `sdot`, `wide`; LSE | every Apple Silicon Mac |
+| `aarch64-{linux,windows}` | `generic` | 128 bits, `umull`, `extadd`, `long` | every CPU without the dot product: Cortex-A53, A57, A72, A73 (Raspberry Pi 3 and 4), and the first ARMv8.2 cores, Cortex-A55 r0 and A75 (Snapdragon 845 and 850), Carmel (Jetson Xavier) |
+| `aarch64-{linux,windows}-dotprod` | `generic+v8_2a+dotprod` | 128 bits, `umull`, `sdot`, `split`; LSE | `asimddp` and `atomics` in `/proc/cpuinfo`: Cortex-A76 and later (Raspberry Pi 5), Neoverse N1 and later, Snapdragon 855 / 8cx and later, Apple Silicon under Linux |
+| `aarch64-macos` | `apple_m1` | 128 bits, `umull`, `sdot`, `split`; LSE | every Apple Silicon Mac |
 
 Why these rows:
 

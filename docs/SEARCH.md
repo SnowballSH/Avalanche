@@ -82,6 +82,147 @@
   raw-based bonus would drive any consistent error to the limit, while the
   residual stops once the corrected eval agrees with the search.
 
+## Best move of a node
+
+- Only a move that raises alpha is a node's best move. When every move fails low
+  their scores are upper bounds, most of them from reduced searches, and the
+  highest says nothing about which move is best. Such a node is stored with the
+  hash move it was entered with, or with none. Before, the move with the highest
+  bound was stored over it.
+- The alpha that has to be raised is not always the one the node was called
+  with. If the side to move can repeat a position, `negamax` raises alpha to the
+  draw score first, and what does not beat that is an upper bound
+  (`alpha_to_beat`). It used to be stored as an exact score if it was above the
+  alpha of the call: a drawn score that depends on the moves played before,
+  which every other path to the position then took for its value.
+- The node does not return less than that draw. The move that repeats can be
+  pruned like any other quiet one, and since PV nodes prune late moves too, a
+  side that was behind got the score of the few moves that were searched although
+  it had a draw.
+- Measured on 181 positions from fast games against the version before, two-core
+  Neoverse N1: 6.6% fewer nodes to depth 12 (95% interval 1.2% to 11.8%) and 8.3%
+  less time (2.7% to 13.6%); to depth 13, 2.7% fewer nodes (-8.8% to +3.8%). Not
+  measured in games.
+
+## Aspiration window
+
+- An edge of the window that a score has left moves by a distance that grows by
+  `AspirationDeltaPercent` each time. On the way from an ordinary score to a
+  mate it passes scores that no position has, and a search that ends there
+  reports one (`score cp -179354 lowerbound`). So the edge is opened at once if
+  the score is a mate or a tablebase result, or if it would lie beyond 5,000.
+- Of 299 endings with up to seven pieces, searched for 100,000 nodes, one ended
+  on such a score before and none does now. Mates are not found sooner: the same
+  24 in 783 positions, in 1.08 times the nodes (95% interval 0.94 to 1.25).
+
+## An iteration that is cut off
+
+- When a limit ends an iteration, the move that last raised alpha at the root in
+  it replaces the best move of the iteration before, provided that move has been
+  searched in the iteration too and its last score there is not higher, so that
+  the new move is known to have come out ahead. It nearly always has been, as the
+  hash move; but with a `Contempt` a draw score at the root is not stored, and the
+  table may still name an older move. Before, everything an unfinished iteration
+  had found was thrown away, and so was an iteration that had just finished when
+  the limit was reached.
+- A window that fails low withdraws what an earlier window of the iteration had
+  found, also when the limit is reached in its last nodes. So does the new move
+  itself if it fails high, the window is raised, and it no longer raises alpha.
+- The line is reported as a `lowerbound`: root moves not yet searched can only
+  raise the score.
+- With `MultiPV` above 1 or limited strength nothing is taken from a line that was
+  cut off, because those compare lines of one depth. The same goes for datagen,
+  which records the score: a `lowerbound` is not one (`exact_scores_only`). A
+  search cut off in its first iteration still has no line, which datagen relies on.
+- Not measured in games. On 182 positions from fast games, searched with 15,000,
+  25,000, 40,000 and 60,000 nodes a move, 19 of 728 moves changed; a search of
+  400,000 nodes preferred the new move in 10 and the old one in 7.
+
+## Time for a move
+
+- The time planned for a move is multiplied by two factors after every iteration:
+  one falls by `TmStabilityMultiplier` percent for each iteration in a row that
+  kept the best move, the other rises with the share of the nodes that went into
+  other moves, up to `NodeTmMax` percent. Without `movestogo`,
+  `TmHardFactor` / 1024 of the clock (and two increments) is the most a move can
+  take.
+- All three are set so that easy moves get less and hard moves more than before:
+  5 for 3, 260 for 200, 95 for 64. The three together gave +20.5 Elo (standard
+  error 5.1) in 1,232 games against the old values, after every one of them had
+  been positive in two rounds of 4,004 and 2,002 games where they were varied one
+  by one (+4.8, +2.9 and +2.6, standard error 2.4).
+- Those games were played on a clock that counts nodes, in a build made for the
+  purpose: 100 nodes are a millisecond, the control is 8 s + 0.08 s, and that
+  makes about 22,000 nodes a move. Time rules can then be tested on a busy
+  machine, but it says nothing about losses on time. The hard limit is 9.3% of
+  the clock, so these values do not bring any nearer.
+- Less time for every move, `TmSoftFactor` 31 for 37 and `NodeTmBase` 132 for 144,
+  made no difference (+1.0, standard error 4.1). Neither did a further step the
+  same way: a multiplier of 7 with a minimum of 42 (+3.1, 4.8), and 330 and 130
+  for the two limits (-5.0, 4.8). Giving a move more time when its score is below
+  that of the move before gained +2.2 (2.0) in four rounds and was left out.
+- The planned time and a soft node limit stop no search before its second
+  iteration. Up to 5.0.0 that held only for the first search of each searcher.
+
+## Time and a falling score
+
+- An iteration whose score is more than `TmScoreDropThreshold` below the one
+  before multiplies the time planned for the move by `TmScoreDropMultiplier`
+  percent: the move about to be played has just become worse, which is when
+  looking for another pays. Until now the same rule applied to a rising score
+  and a falling one earned nothing.
+- The test that stops when the next iteration would not finish
+  (`reserve_next_iteration`) is given the time factor without this multiplier
+  (`time_factors`): it stops earlier for a larger factor.
+- The two values are those tuned for the old direction. The higher of two
+  multipliers, 135 against 100, made no difference in 4,004 games on a clock that
+  counts nodes (+0.4 Elo, standard error 2.9).
+
+## Internal iterative reduction
+
+- A PV node or an expected cut node of depth `IIRDepth` or more is searched one
+  ply shallower when the transposition table knows little about it: it has no
+  entry, or one whose depth is more than `IIRTTDepthMargin` (4) below the node's.
+  Before, any entry prevented the reduction, also one that quiescence search had
+  stored at depth 0.
+- Not measured in games. With one table entry per hash it takes 13.1% less time to
+  depth 12 (95% interval 7.7% to 18.2%, 181 positions) and 8.7% less over ten
+  consecutive moves of 72 games (4.9% to 12.4%). Part of that is the reduction
+  itself: the same nominal depth is searched less deeply. At equal nodes (20,000,
+  40,000 and 80,000 a move, 182 positions) 41 moves changed; a search of 400,000
+  nodes preferred the new move in 15 and the old one in 15.
+
+## Singular extensions deep in the tree
+
+- A hash move is only tested for being singular at a ply below twice the depth
+  of the iteration, which keeps a line of extensions from running away. The rule
+  used to compare the ply with twice the depth left at the node, so it also
+  forbade the test where it is wanted, at the end of long lines, and the more so
+  the longer the search. Share of the tests it forbade, on 12 positions from
+  fast games:
+
+  | Nodes a move | 20,000 | 100,000 | 1,000,000 | 3,000,000 |
+  |---|---|---|---|---|
+  | twice the depth left | 0.4% | 3.9% | 13.3% | 21.9% |
+  | twice the depth of the iteration | 0.0% | 0.1% | 0.1% | 0.2% |
+
+- 60 positions take 5.5% more nodes to depth 18 (95% interval -7% to +20%).
+- Not measured in games: at the 20,000 nodes a move of the experiment the two
+  rules are the same, so this needs a match at a long time control.
+- A line that has reached the depth of the iteration gets one ply at most
+  (`singular_extension`). Two or three plies make the remaining depth grow, and
+  some endings blew up that way: White with Kf8, Bg4 and h4 against Kh7, a draw,
+  took 8.0 million nodes to depth 14, and 0.3 million with this limit. On 200
+  endings of four to six men, depth 14, one thread:
+
+  | Against 5.0.0 | Nodes on average | More than 4 times | Nodes in all |
+  |---|---|---|---|
+  | without the limit | 0.35 times | 5 endings | 34.0 million |
+  | with the limit | 0.32 times | none | 15.7 million |
+
+  Typical positions are not affected: +1.3% nodes to depth 13 (95% interval
+  -3.3% to +6.1%) and -1.0% to depth 16 (-7.5% to +5.8%), 100 positions each.
+
 ## Late move reductions
 
 - The history term that shortens or lengthens a reduction is, for quiet moves,
@@ -89,13 +230,79 @@
   move, divided by `LMRHistoryDivisor`. Captures use the main history alone,
   and so does every move of a node that follows a null move or is a singular
   verification (see "Continuation history").
-- The three tables share one bonus and gravity rule, so the sum that the
-  divisor applies to spans about three times the range of one.
+- The three tables share one bonus and gravity rule, and the evaluation swings
+  that the main history also learns from follow the same gravity, so the sum
+  that the divisor applies to spans about three times the range of one.
+
+- Two more terms, each one ply:
+  - The next ply has had more than `LMRCutoffCount` beta cutoffs since the
+    node above this one was entered. Every cutoff there is a move at this node
+    or at one of its siblings that was refuted, so the next one probably is
+    too. The root has no node above it, so its count runs for the whole search.
+    The count is reset after the null move and ProbCut searches of the node
+    above, which therefore start from what an earlier subtree has left.
+  - The hash move is a capture and the move is quiet. The best move known wins
+    material, and a quiet move seldom does better.
+
+## Checks and recaptures are not extended
+
+- Every node in check used to be searched one ply deeper. `bench` searches
+  30% fewer nodes without that. Checks are still not judged too early:
+  quiescence search tries every evasion, and late moves that give check are
+  reduced by `LMRCheck` less.
+- +5.3 Elo (standard error 2.6) as one of 15 groups of changes in 5,008 games
+  at 20,000 nodes a move; three earlier rounds gave -1, +6 and +7. Together with
+  the settings of `RFPImprovingDeduction`, `EvalSwingOffset` and
+  `EvalSwingMultiplier` from the same round: 2,400 games against the version
+  before, +17.0 Elo (95% interval +9.4 to +24.5).
+- A capture in a PV node that took back on the square of the last or the last
+  but two moves was searched one ply deeper, as long as the ply was below twice
+  the depth left. Without that rule: +1.1 Elo (standard error 2.6) in 5,022
+  games at 20,000 nodes a move and +3.5 (4.2) in 1,510 games at 100,000. It did
+  not earn its place; the gain is not certain.
+
+## Depth in hindsight
+
+- A late move is searched at a reduced depth on the assumption that it is bad.
+  When the child has its static evaluation, `depth_in_hindsight` compares it
+  with the one before the move. After a reduction of three plies or more, a
+  move that cost its side nothing gets a ply back; after one of two plies or
+  more, a move that cost it more than `HindsightMargin` loses another.
+- The reduction is handed down in `reduction_history` and cleared as it is
+  read, so the null move, ProbCut and singular searches that the child starts
+  at its own ply do not see it.
+
+## Quiet history
+
+- The main history of quiet moves is indexed by the side to move, the origin
+  square with a bit for whether the opponent attacks it, and the target square
+  with the same bit. Moving a piece out of an attack, or into one, is another
+  move than the same one made at leisure, and the two used to share an entry.
+- The attacked squares cost nothing: `generate_legal_moves` needs them for the
+  king's moves and leaves them in `Position.threatened`. `negamax` copies them
+  before it plays a move, because the search below writes its own.
+- The table holds `i16` entries (64 KiB) where it held `i32` ones (32 KiB
+  without the two bits).
+- 1,500 games at 8,000 nodes a move: +7.4 Elo (95% interval -3.3 to +18.1).
+- The opponent's last quiet move is also judged by the static evaluation
+  (`credit_eval_swing`): what the evaluation gained or lost for its side,
+  times `EvalSwingMultiplier`, is added to its history at once, whatever the
+  search of the node finds. `EvalSwingOffset` is there because the average
+  move played in the search costs its side something, about 80 centipawns in
+  `bench`. Moves out of check, captures, promotions and null moves are left
+  out.
+- The two terms and the depth in hindsight of the sections above and this one
+  were measured together: 1,100 games at 8,000 nodes a move, +22.8 Elo
+  (+10.1 to +35.5).
 
 ## Continuation history
 
 - `ContinuationHistory` is indexed by the piece and target square of an earlier
-  move, then by the from and to squares of the quiet move it scores.
+  move, then by the piece and target square of the quiet move it scores. The
+  second pair was the from and to squares before: 4096 entries for an earlier
+  move, most of them never visited, in a table of 6 MiB whose loads were 60% of
+  the time spent scoring moves. With 768 entries the table is 1.1 MiB, and what
+  is learnt about a piece going to a square holds wherever it comes from.
 - The earlier moves are those one, two and four plies back
   (`CONTINUATION_PLIES_AGO`, counted from the previous move). Move ordering
   adds all three with the weights `ContHistWeight1`, `ContHistWeight2` and
@@ -104,8 +311,9 @@
   bonus and gravity rule of the main history. An earlier null move has no
   entry.
 - A node that follows a null move or is a singular verification
-  (`is_null_or_singular`) neither reads nor updates the table, and does not set
-  a counter move.
+  (`is_null_or_singular`) neither reads nor updates the table for its own moves,
+  and does not set a counter move. Its children still credit them there when
+  they find no good answer ("Small rules played as a sum").
 
 ## Pruning eval
 
@@ -113,10 +321,47 @@
   term) and razoring compare against the TT score instead of the corrected
   static eval when the entry bounds the score on the useful side: an exact
   entry, a lower bound above the eval, or an upper bound below it. Mate and
-  tablebase scores are never used this way.
+  tablebase scores are never used this way (`bounds_eval`).
+- The stand-pat of quiescence uses the TT score by the same rule. It used to
+  look only at the evaluation, and probed the table after it had returned
+  because of it. +10 Elo (standard error 3) over 5,086 games of the
+  experiment in "Testing many changes at once".
 - The improving flag, the eval history, move-loop futility pruning and the
   ProbCut threshold keep the static eval, so they stay comparable from ply to
   ply.
+
+## Score of a static fail high
+
+- Two places return without searching a move because the static evaluation is
+  above beta: reverse futility pruning, and the stand-pat of quiescence. Both
+  returned beta. They now return the middle of beta and the evaluation
+  (`static_fail_high`), or beta where either is a tablebase or mate score:
+  halfway to one of those means nothing.
+- Returning beta throws away by how much the node failed high. The parent
+  stores its own alpha as the bound, however bad the move was, and the next
+  search of that position with a lower window has to find out again. The full
+  evaluation is not returned either, because no search has confirmed it.
+- +21 Elo (standard error 4) at 20,000 nodes a move in the experiment of
+  "Testing many changes at once". Ten test positions took 17% more nodes to
+  the same depth with it, which is why an earlier look at the time to a fixed
+  depth had rejected it: that is not a measure of strength.
+
+## Evaluation scale
+
+- The search sees 860/1024 of the network's output, less 5/1024 for every ply
+  of the fifty-move counter. It used to see 700/1024 plus a part that grew with
+  the material on the board, 909/1024 at the start of a game.
+- Margins, histories and corrections compare evaluations of positions with
+  different material. With a scale that follows the material every exchange
+  made the same advantage look smaller, by up to 23% over a whole game.
+- Four rounds of the experiment of "Testing many changes at once", 18,110 games
+  at 20,000 nodes a move, gave +3, +6, +4 and +5 Elo; together +4.7 (standard
+  error 1.5).
+- The win-rate model was fitted to scores on the old scale. `print_line`
+  converts the score with the material and the fifty-move counter of the root
+  position (`in_win_rate_model_units`), so `score cp` and `UCI_ShowWDL` keep
+  their meaning. The position that was evaluated can have less material and
+  another counter, so this is close, not exact.
 
 ## Capture history
 
@@ -131,6 +376,16 @@
 - The table is halved between searches and cleared on a new game, like the
   other histories.
 
+## Captures in quiescence search
+
+- Outside check, a capture is searched only if its exchange wins at
+  `-MovepickSEEMargin` (the hash move is taken to pass) and passes SEE at
+  `-QSSEEMargin`. The first move of the list used to be exempt: a position
+  whose captures all lose had the best of them searched in every quiescence
+  node, although standing pat was better.
+- 3,000 games at 8,000 nodes a move: +8.6 Elo (95% interval +0.7 to +16.4);
+  `bench` searches 17% fewer nodes.
+
 ## Quiet move pruning depth
 
 - The futility margin and the SEE threshold of quiet moves scale with
@@ -138,6 +393,46 @@
   would be searched to after its base reduction. The depth limits of both
   prunings, late move pruning, history pruning and the SEE threshold of
   captures still use `depth`.
+- All of them wait until one move of the node has a score that is not a mate
+  against the side to move, and never apply at the root. Non-PV nodes did not
+  wait: with the first moves mated and the rest pruned they reported a mate,
+  and the table kept it. 284 searches of 20,000 nodes reported 16 positions
+  that way; 7 of them are no mate, one is worth +47 for the side "mated" after
+  6 of its 36 moves.
+- They apply in PV nodes as well as in the others. A late quiet move is no
+  better a candidate for being in the principal variation than for refuting
+  something. +11 Elo (standard error 3) over 5,086 games of the
+  experiment in "Testing many changes at once"; `bench` searches 12% more
+  nodes, ten other positions 19% fewer to the same depth.
+
+## Small rules played as a sum
+
+- None of these is certain alone. Each had +2.6 to +3.9 Elo in three rounds of the
+  experiment (standard error 1.7), but they were the best of about a hundred
+  ideas, which flatters them. Together with the ply limit of the singular
+  extensions they gave +8.0 (95% interval 0.0 to +15.9) in 2,400 games at 20,000
+  nodes a move against the engine without the six.
+  At 100,000 nodes a move the five below gave +4.6 (-11.8 to +21.1) in 300 games.
+- Reverse futility pruning leaves out a node that the table knows as a PV node.
+  The mark (`was_pv`) is kept when the main search stores the position again from
+  another node type; the stores of ProbCut, quiescence search and tablebase
+  results clear it.
+- Late moves are reduced one ply less where the correction histories move the
+  evaluation by more than `LMRCorrectionMargin`: the network is known to be wrong
+  about positions like this one.
+- Once a move has raised alpha in a PV node below the root, the moves after it are
+  searched one ply shallower (`settled` in `negamax`, depths 3 to 11). They have a good move to beat now,
+  and most of them do not. If one does, the node is still stored with its full
+  depth, 6% of the exact entries of PV nodes in `bench`. Storing one ply less
+  there is untested.
+- A node where no move reaches alpha raises the histories of the quiet move that
+  led to it, the main one and the continuations, by half the bonus the node's own
+  best move would have had (`credit_unanswered_move`). Without this rule a move learns from what follows it
+  only through the evaluation swing.
+- Quiet moves have one more history, by the pawn structure (512 slots by the pawn
+  key), the piece and its target: where a piece belongs depends on the pawns. It
+  counts in the move order like the main history. It learns from beta cutoffs
+  only, and is not part of the reductions.
 
 ## Move picking
 
@@ -153,6 +448,9 @@ counts do not move.
   can have more (`knQQQQQQ/pp5Q/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/KQQQQQQQ w - - 0 1` has
   259), so `append` drops what does not fit: such a position is searched on
   its first 256 moves.
+- The search declares its lists `undefined` and sets the length to 0. The
+  initializer `.{}` compiles to a clearing of all 520 bytes, although the
+  moves have no default value, and a node has up to four lists.
 
 ### The order
 
@@ -162,8 +460,8 @@ counts do not move.
     exchange passes SEE at `-MovepickSEEMargin`; an en passant capture always
     gets the 1,000,000 and is never put through SEE;
   - the killers 900,000 and 800,000, the counter move 600,000;
-  - any other quiet move its history plus the weighted continuation
-    histories.
+  - any other quiet move its history, the one by pawn structure, and the
+    weighted continuation histories.
 
   A queen promotion adds 1,000,000 and a knight promotion 650,000 to
   whichever of these applies. Quiet scores and the capture history term are
@@ -178,7 +476,7 @@ counts do not move.
   exchanges. Most quiet moves tie, so "find the maximum and swap it in" or
   any stable sort searches a different tree.
 - The search uses the 0-based pick number for the reduction tables and its
-  `index > 0` and `index > 1` tests, and asks whether the pick is a winning
+  `index > 1` test, and asks whether the pick is a winning
   capture: a score of at least 1,000,000 - 32768. That is a test on the
   score, so a queen-promotion capture counts as winning even when its
   exchange loses.
@@ -236,7 +534,7 @@ counts do not move.
   skip; no search runs between them, so the killers they would compare
   against are the ones the check used, and the loop ends. In
   `quiescence_search` outside check, a capture scored below the
-  winning-capture floor is skipped after the first pick. Picks come in
+  winning-capture floor is skipped. Picks come in
   non-increasing true score, so once one capture is below the floor every
   unpicked capture is too, and if only captures are left the loop ends.
 
@@ -318,6 +616,40 @@ Tried and left out:
   fewer instructions, and no difference in cycles over nine alternating
   pairs on the M4.
 
+## Testing many changes at once
+
+- A match of 2,000 games at a fixed number of nodes tells changes of about 9
+  Elo apart (95%), and most search changes are worth less. One match for each
+  of them spends all its games on one question.
+- Instead one build has every change behind a switch. For each opening, one
+  copy of the engine gets a random half of the switches and the other copy
+  exactly the other half, and they play it with both colours. Every switch is
+  then set differently in every game, so every game informs every change, and
+  a least-squares fit of the results gives each effect with the precision
+  that a match of its own with all the games would have had. The number of
+  changes costs nothing.
+- What it measures is the effect of a change averaged over the settings of
+  the others, in an engine that has a random half of all changes, good and
+  bad. That is not the engine the change will be added to, so the sum has to
+  be played against the engine as it was. It held for the first three changes
+  taken from the experiment: their estimates add up to 42 Elo, and 1,200
+  games of the three together gave +36 (95% interval +25 to +47). It did not
+  hold for the next step, four further changes and 25 numbers that each
+  looked good: together they gave -1 (-11 to +10) on top of the three.
+- So the next round asked about groups of those changes, on top of the three.
+  Three of 15 groups had gained (no extension of checks, a smaller
+  `RFPImprovingDeduction`, evaluation swings that count more), two had lost
+  about as much (reductions, singular extensions with internal iterative
+  reduction). The three alone gave +17.0 (+9.4 to +24.5) in 2,400 games.
+- What is chosen at 20,000 nodes a move need not hold in longer searches. The
+  score of a static fail high, late move pruning in PV nodes, quiescence search
+  on the table score, the three groups above and the evaluation scale add up to
+  about 58 Elo at 20,000 nodes. At 100,000 nodes they gave +36.3 together (+22.6
+  to +50.1, 500 games): they hold, for less.
+- 2,230 games at 20,000 nodes a move gave 48 effects with a standard error of
+  4.2 Elo each. 8,000 nodes had been too few: the engine reaches depth 7 with
+  them, where singular extensions hardly start.
+
 ## Compile-time and run-time parameters of the search
 
 `negamax` is compiled once per value of its compile-time parameters. The side to move, the
@@ -339,7 +671,6 @@ well (four copies) lost 0.8% on the Zen 5 server CPU and was left out.
   http://talkchess.com/forum3/viewtopic.php?f=7&t=74769.
 - The exchange evaluation against a threshold (`see_threshold`), with its treatment of pinned
   attackers, follows Weiss (https://github.com/TerjeKir/weiss).
-- Scaling the final evaluation by the remaining material and the fifty-move counter is an idea
-  from Clover.
+- Scaling the final evaluation by the fifty-move counter is an idea from Clover.
 - The `bench` positions come from Stormphrax, which took them from Alexandria, which took them
   from Bit-Genie.

@@ -4,17 +4,17 @@ const tt = @import("../engine/tt.zig");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
-const SLOTS = 4;
-const KEYS_PER_SLOT = 3;
+const CLUSTERS = 4;
+const KEYS_PER_CLUSTER = 2 * tt.CLUSTER_SIZE;
 const VARIANTS = 64;
 const THREADS = 4;
 const ROUNDS = 200_000;
 
 /// The table indexes by the high bits of the hash and verifies by the low 32,
-/// so these hashes crowd `KEYS_PER_SLOT` positions into each of `SLOTS` entries.
-fn hash_of(table: *const tt.TranspositionTable, slot: usize, position: usize) u64 {
-    const slot_width = std.math.maxInt(u64) / table.size + 1;
-    return slot * slot_width + 0x9E37_79B9 * (slot * KEYS_PER_SLOT + position + 1);
+/// so these hashes crowd `KEYS_PER_CLUSTER` positions into each of `CLUSTERS` clusters.
+fn hash_of(table: *const tt.TranspositionTable, cluster: usize, position: usize) u64 {
+    const cluster_width = std.math.maxInt(u64) / (table.size / tt.CLUSTER_SIZE) + 1;
+    return cluster * cluster_width + 0x9E37_79B9 * (cluster * KEYS_PER_CLUSTER + position + 1);
 }
 
 fn bound_of(variant: u8) tt.Bound {
@@ -61,7 +61,7 @@ const Hammer = struct {
         var prng = std.Random.DefaultPrng.init(self.seed);
         const random = prng.random();
         for (0..ROUNDS) |_| {
-            const hash = hash_of(self.table, random.uintLessThan(usize, SLOTS), random.uintLessThan(usize, KEYS_PER_SLOT));
+            const hash = hash_of(self.table, random.uintLessThan(usize, CLUSTERS), random.uintLessThan(usize, KEYS_PER_CLUSTER));
             if (random.boolean()) {
                 self.table.set(hash, entry_of(self.table, hash, random.uintLessThan(u8, VARIANTS)));
             } else if (self.table.get(hash)) |found| {
@@ -72,7 +72,7 @@ const Hammer = struct {
     }
 };
 
-test "tt: a stored entry reads back and replacement follows depth, bound and position" {
+test "tt: a stored entry reads back and replacement of a position follows depth and bound" {
     platform.io = std.testing.io;
     var table = tt.TranspositionTable.new();
     defer table.deinit();
@@ -99,13 +99,57 @@ test "tt: a stored entry reads back and replacement follows depth, bound and pos
     try expectEqual(lower_bound_at_depth_28, table.get(hash).?.depth);
     table.set(hash, entry_of(&table, hash, exact_at_depth_3));
     try expectEqual(exact_at_depth_3, table.get(hash).?.depth);
+}
 
-    const other = hash_of(&table, 1, 1);
-    try expectEqual(table.index(hash), table.index(other));
-    try expect(table.get(other) == null);
-    table.set(other, entry_of(&table, other, 1));
-    try expect(table.get(hash) == null);
-    try expect(same_payload(table.get(other).?, entry_of(&table, other, 1)));
+fn expect_stored(table: *tt.TranspositionTable, hash: u64, variant: u8) !void {
+    try expect(same_payload(table.get(hash) orelse return error.TestUnexpectedResult, entry_of(table, hash, variant)));
+}
+
+test "tt: a cluster keeps its deepest positions and gives up the shallowest" {
+    platform.io = std.testing.io;
+    var table = tt.TranspositionTable.new();
+    defer table.deinit();
+    table.reset(1);
+
+    const depths = [tt.CLUSTER_SIZE]u8{ 20, 9, 14, 11 };
+    for (depths, 0..) |depth, i| {
+        const hash = hash_of(&table, 1, i);
+        try expectEqual(table.index(hash_of(&table, 1, 0)), table.index(hash));
+        table.set(hash, entry_of(&table, hash, depth));
+    }
+    for (depths, 0..) |depth, i| try expect_stored(&table, hash_of(&table, 1, i), depth);
+
+    const first_new = hash_of(&table, 1, tt.CLUSTER_SIZE);
+    const second_new = hash_of(&table, 1, tt.CLUSTER_SIZE + 1);
+    table.set(first_new, entry_of(&table, first_new, 0));
+    try expect(table.get(hash_of(&table, 1, 1)) == null);
+    table.set(second_new, entry_of(&table, second_new, 1));
+    try expect(table.get(first_new) == null);
+    try expect_stored(&table, second_new, 1);
+    for ([_]usize{ 0, 2, 3 }) |i| try expect_stored(&table, hash_of(&table, 1, i), depths[i]);
+}
+
+test "tt: entries of earlier searches are given up before shallower ones of this search" {
+    platform.io = std.testing.io;
+    var table = tt.TranspositionTable.new();
+    defer table.deinit();
+    table.reset(1);
+    table.age = std.math.maxInt(@TypeOf(table.age));
+
+    const old = hash_of(&table, 1, 0);
+    table.set(old, entry_of(&table, old, 10));
+    table.do_age();
+    try expectEqual(0, table.age);
+    for (1..tt.CLUSTER_SIZE) |i| {
+        const hash = hash_of(&table, 1, i);
+        table.set(hash, entry_of(&table, hash, 5));
+    }
+    try expect(table.get(old) != null);
+
+    const new = hash_of(&table, 1, tt.CLUSTER_SIZE);
+    table.set(new, entry_of(&table, new, 0));
+    try expect(table.get(old) == null);
+    for (1..tt.CLUSTER_SIZE) |i| try expect_stored(&table, hash_of(&table, 1, i), 5);
 }
 
 test "tt: every store advances the entry's sequence, which wraps without locking the entry" {

@@ -89,6 +89,7 @@ echo ""
 echo "Archiving raw .viribin files to old_data/..."
 for f in "${VIRI_FILES[@]}"; do
     mv "$f" "$OLD_DATA_DIR/"
+    [ ! -f "$f.txt" ] || mv "$f.txt" "$OLD_DATA_DIR/"
 done
 rm -f "$DATA_DIR"/*_splatted.bin
 

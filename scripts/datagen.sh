@@ -27,6 +27,21 @@ if [ ! -f "$ENGINE" ]; then
     (cd "$ROOT_DIR" && zig build --release=fast)
 fi
 
+# Passes the engine's stderr on and writes the settings it starts with next to the output file, which does not
+# name the scale of its scores.
+keep_settings() {
+    local line settings="" settings_file=""
+    while IFS= read -r line; do
+        printf '%s\n' "$line" >&2
+        [ -z "$settings_file" ] || continue
+        settings+="$line"$'\n'
+        if [[ "$line" =~ ^Output:\ +(.+)$ ]]; then
+            settings_file="${BASH_REMATCH[1]}.txt"
+            printf '%s' "$settings" > "$settings_file"
+        fi
+    done
+}
+
 mkdir -p "$DATA_DIR"
 cd "$DATA_DIR"
 
@@ -57,9 +72,9 @@ ENGINE_ARGS+=("${EXTRA_ENGINE_ARGS[@]}")
 TIMEOUT_EXPIRED_STATUS=124
 ENGINE_STATUS=0
 if [ "$DURATION" = "0" ]; then
-    "$ENGINE" "${ENGINE_ARGS[@]}" || ENGINE_STATUS=$?
+    "$ENGINE" "${ENGINE_ARGS[@]}" 2> >(keep_settings) || ENGINE_STATUS=$?
 else
-    timeout --foreground "${DURATION}m" "$ENGINE" "${ENGINE_ARGS[@]}" || ENGINE_STATUS=$?
+    timeout --foreground "${DURATION}m" "$ENGINE" "${ENGINE_ARGS[@]}" 2> >(keep_settings) || ENGINE_STATUS=$?
     if [ "$ENGINE_STATUS" -eq "$TIMEOUT_EXPIRED_STATUS" ]; then
         ENGINE_STATUS=0
     fi

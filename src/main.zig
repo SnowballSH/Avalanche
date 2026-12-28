@@ -18,7 +18,7 @@ const netscale = @import("engine/netscale.zig");
 const USAGE =
     \\Usage: Avalanche                       UCI on standard input
     \\       Avalanche "<UCI command>" ...   every argument is run as one UCI command line, then UCI on standard input
-    \\       Avalanche <tool> [arguments]    bench, datagen, tbfilter, netscale, nnue-parity, nnue-random or nnue-speed
+    \\       Avalanche <tool> [arguments]    bench, datagen, tbfilter, netscale, nnue-parity, nnue-random, nnue-reorder or nnue-speed
     \\
 ;
 
@@ -72,7 +72,7 @@ fn run_datagen(args: []const []const u8) !void {
 
     var path_buf: [datagen.DEFAULT_OUTPUT_PATH_CAPACITY]u8 = undefined;
     const out = opts.out orelse datagen.default_output_path(&path_buf, seed, opts.format);
-    gen.print_banner(opts.threads, out);
+    gen.prints_settings = true;
     gen.start(opts.threads, out) catch |err| std.process.exit(if (err == error.WorkerFailed) 1 else 2);
 
     var buffer: [512]u8 = undefined;

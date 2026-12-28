@@ -4,6 +4,10 @@ const std = @import("std");
 
 pub var show_wdl: bool = false;
 
+/// The scores the coefficients below were fitted on: those of the search, or with the network's output scaled by the material as up to 5.0.0.
+pub const ScoreUnits = enum { search, scaled_by_material };
+pub const SCORE_UNITS: ScoreUnits = .scaled_by_material;
+
 const AS: [4]f64 = .{ -2.00591268, 17.85678667, -16.39927385, 139.05058570 };
 const BS: [4]f64 = .{ -3.42748167, 24.66685983, -50.45786995, 63.28612803 };
 

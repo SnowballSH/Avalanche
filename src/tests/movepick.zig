@@ -2,6 +2,7 @@ const std = @import("std");
 const types = @import("../chess/types.zig");
 const movepick = @import("../engine/movepick.zig");
 const search = @import("../engine/search.zig");
+const support = @import("support.zig");
 
 const CAPACITY = types.MoveList.CAPACITY;
 const BLOCK_LENS = [_]usize{ 4, 8, 16 };
@@ -386,4 +387,24 @@ test "move list: appending past the capacity drops the surplus" {
 
     try std.testing.expectEqual(@as(usize, CAPACITY), list.len);
     for (list.items(), 0..) |move, id| try std.testing.expectEqual(Script.move_of(id, .QUIET).to_u16(), move.to_u16());
+}
+
+test "pawn history: a quiet move is raised in the pawn structure it was good in, and in no other" {
+    var f = try support.SearchFixture.init(types.DEFAULT_FEN);
+    defer f.deinit();
+    const s = f.searcher;
+    s.reset_heuristics(true);
+    const developing = try f.move("b1c3");
+    s.pawn_history_of(f.pos)[types.Piece.WHITE_KNIGHT.pure_index()][developing.to] = 1000;
+
+    try std.testing.expectEqual(developing.to_u16(), first_pick(&f).to_u16());
+    for ([_][]const u8{ "e2e3", "e7e6" }) |text| _ = try support.play_uci(f.pos, text);
+    try std.testing.expect(first_pick(&f).to_u16() != developing.to_u16());
+}
+
+fn first_pick(f: *support.SearchFixture) types.Move {
+    var moves = f.pos.legal_moves();
+    var picker: movepick.MovePicker = undefined;
+    picker.init(.at(f.searcher, f.pos, types.Move.empty(), false), &moves);
+    return picker.next().?;
 }

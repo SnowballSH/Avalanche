@@ -13,10 +13,10 @@ waits for them to go idle again, instead of spawning and joining one OS thread
 per move and became the dominant cost at high thread counts.
 
 A worker owns its `Searcher`: the worker thread allocates and initialises it
-after NUMA placement, so its 8.7 MiB of tables are first touched, and
+after NUMA placement, so its 12.6 MiB of tables are first touched, and
 therefore physically allocated, on the node the thread runs on. The largest
-of them, the 6 MiB continuation history, is on huge pages where the OS has
-them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is
+of them, the evaluator's 10 MiB block and the 1.9 MiB of quiet-move histories, are
+on huge pages where the OS has them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is
 created by the UCI thread, which is not bound, so its tables are not placed.
 `ucinewgame` resets all helpers' heuristics in parallel on their own threads.
 Lowering `Threads` shuts down surplus workers and frees their tables. When the
@@ -155,7 +155,7 @@ with 8, 32 and 64 threads before and at 11.5M, 47.1M and 77.6M after (1.45,
 
 ### Searcher layout
 
-`Searcher` is 484 KB of per-ply stacks and history tables, and Zig is free to
+`Searcher` is 444 KiB of per-ply stacks and history tables, and Zig is free to
 order its fields: today by alignment and, within one alignment, in an order
 that changes whenever a field is added or removed. `CrossThreadState` is a
 nested struct, so its five fields stay together whatever the compiler does
@@ -167,7 +167,7 @@ uses.
 
 Everything else a node touches belongs to the owner alone and is placed by the
 compiler: the scalars `ply`, `seldepth`, `nmp_min_ply` and `time_stop`, the
-read-mostly `ttable`, `continuation`, `root_board`, `thread_id` and
+read-mostly `ttable`, `move_histories`, `root_board`, `thread_id` and
 `root_history_len`, `hash_history`, and the per-ply arrays (`pv_size`,
 `exclude_move`, `eval_history`, `raw_eval_history`, `move_history`,
 `moved_piece_history`, `killer`, `pv`). Pulling the scalars to the front by
@@ -188,15 +188,58 @@ no measured gain.
 
 ### Transposition table
 
+The table is an array of clusters of four entries, 64 bytes, aligned to the
+cache line: the high bits of the hash choose the cluster, and a position may be
+in any of its entries, so a probe touches one line as it did when the hash chose
+a single entry. A store goes to the entry that already holds the position, where
+an exact score, a new search or a depth no more than `REPLACEMENT_DEPTH_MARGIN`
+(4) below the stored one replaces it. A position not in the cluster takes the
+entry worth least: an empty one, else the one with the smallest depth less
+`DEPTH_PER_AGE` (8) for every search since it was stored. With one entry per
+hash a new position always replaced the old one, so a quiescence result of depth
+0 could take the place of any entry of the main search.
+
+What the clusters are worth depends on how full the table is, and nodes to a
+nominal depth do not show it alone: a table that finds more entries reduces
+fewer nodes (internal iterative reduction) and extends more (singular
+extensions), so it searches deeper at the same depth. The rows marked "flat" are
+builds of both versions without the depth changes that depend on an entry. All
+against one entry per hash on a two-core Neoverse N1, geometric mean of the paired
+ratios with its 95% interval:
+
+| Test | Search | Nodes | Time |
+|---|---|---|---|
+| 60 games, 10 consecutive moves each, table kept, 1 MiB, depth 12 | flat | -4.6% (-8.7 to -0.3) | -4.8% (-9.4 to 0.0) |
+| 50 positions, table cleared before each, 1 MiB, depth 17 | flat | -14.0% (-24.1 to -2.6) | not paired |
+| 50 positions, table cleared before each, 4 MiB, depth 15 | flat | -1.3% (-11.1 to +9.6) | not paired |
+| 72 games, 10 consecutive moves each, table kept, 1 MiB, depth 12 | as played | +4.4% (0.0 to +8.8) | +5.2% (+0.4 to +10.1) |
+| 181 positions, table cleared before each, 16 MiB, depth 12 | as played | +1.5% (-2.0 to +5.1) | +3.3% (-0.6 to +7.3) |
+
+So the clusters pay under pressure and cost about 2 to 4% of the time per node
+where the table has room. Not measured in games between the two. The entry is
+selected without a branch, in `get` and in `set`: which entry of a cluster holds
+the position cannot be predicted. That took 0.9% off the time per node, less than
+the 1.2% by which a binary differs from itself in the same test. Two entries per
+cluster gave the same nodes as four in the first test.
+
+Two threads that store one position at the same moment can put it into two
+entries of its cluster, because `set` chooses the entry before it takes the lock.
+`get` and `set` both take the first entry with the key, so the second copy is
+never read again and leaves as the cluster fills up.
+
 An entry is two 64-bit words. `set` takes a lock bit in the second word with
 an atomic OR (`ldseta`, `lock or` on x86), reads the old entry, and stores
 both words, the second with a new 15-bit sequence number. `get` reads the
 second word, the first, and the second again (`ldapr`, plain loads on x86)
 and rejects an entry whose second word changed or is locked. A reader can
 therefore not see words from two different stores, short of exactly 32768
-stores to that entry between its two reads of the second word. An entry
+stores to that entry between its two reads of the second word. The first word is
+stored with release order, so that whoever reads it also sees the lock taken
+before it: the atomic OR has acquire order only, and without the release AArch64
+may show the new first word next to the old, unlocked second one. An entry
 also records whether its node was on the principal variation (`was_pv`);
-the search writes that bit and does not read it.
+reverse futility pruning reads that bit (docs/SEARCH.md, "Small rules played
+as a sum").
 
 A lockless variant was built and measured: the first word is stored XORed
 with a 64-bit mix of the second (`(w1 * K) ^ ((w1 * K) >> 64)`), so that words
@@ -217,8 +260,9 @@ adopted:
   removing it can give there. That has not been measured on x86.
 - It does not scale differently. The lock is per entry and the line has to
   come to the storing core in exclusive state for a plain store just the
-  same; two threads meet on one entry only when they store the same position
-  at the same time, and then the lock makes the second one skip its store.
+  same; two threads meet on one entry only when they store the same position,
+  or two positions that would replace the same entry, at the same time, and then
+  the lock makes the second one skip its store.
 
 The cost of the table at many threads is the cache and TLB miss of the probe,
 not its concurrency scheme.
