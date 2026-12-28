@@ -299,8 +299,8 @@ test "eval swing: a quiet move gains history if the evaluation rose for its side
     s.move_history[0] = move;
     s.eval_history[0] = 20;
     s.threatened_history[0] = target_attacked;
-    const entry = search.quiet_history_entry(&s.history[0], target_attacked, move);
-    const other = search.quiet_history_entry(&s.history[0], 0, move);
+    const entry = search.quiet_history_entry(&s.move_histories.main[0], target_attacked, move);
+    const other = search.quiet_history_entry(&s.move_histories.main[0], 0, move);
 
     s.credit_eval_swing(.White, -300);
     try expect(entry.* > 0);
@@ -316,7 +316,7 @@ test "eval swing: a quiet move gains history if the evaluation rose for its side
 
     s.eval_history[0] = 20;
     const capture = types.Move.new_from_to_flag(.e2, .e4, .CAPTURE);
-    const as_capture = search.quiet_history_entry(&s.history[0], target_attacked, capture);
+    const as_capture = search.quiet_history_entry(&s.move_histories.main[0], target_attacked, capture);
     s.move_history[0] = capture;
     s.credit_eval_swing(.White, -300);
     try expectEqual(punished, as_capture.*);
@@ -358,8 +358,8 @@ test "reset_heuristics: ageing halves the histories towards zero, keeps the corr
     s.pv[last_ply][search.MAX_PLY - 1] = move;
     s.pv_size[last_ply] = 1;
     s.counter_moves[1][63][63] = move;
-    s.history[1][1][63][1][63] = -7;
-    s.continuation[11][63][11][63] = 9;
+    s.move_histories.main[1][1][63][1][63] = -7;
+    s.move_histories.continuation[11][63][11][63] = 9;
     s.capture_history[11][63][5] = -5;
     s.pawn_correction[1][last_key] = 33;
     s.nonpawn_correction[1][1][last_key] = -33;
@@ -374,15 +374,15 @@ test "reset_heuristics: ageing halves the histories towards zero, keeps the corr
     try expectEqual(types.Move.empty().to_u16(), s.pv[last_ply][search.MAX_PLY - 1].to_u16());
     try expectEqual(@as(usize, 0), s.pv_size[last_ply]);
     try expectEqual(types.Move.empty().to_u16(), s.counter_moves[1][63][63].to_u16());
-    try expectEqual(@as(i16, @divTrunc(-7, 2)), s.history[1][1][63][1][63]);
-    try expectEqual(@as(i16, @divTrunc(9, 2)), s.continuation[11][63][11][63]);
+    try expectEqual(@as(i16, @divTrunc(-7, 2)), s.move_histories.main[1][1][63][1][63]);
+    try expectEqual(@as(i16, @divTrunc(9, 2)), s.move_histories.continuation[11][63][11][63]);
     try expectEqual(@as(i16, @divTrunc(-5, 2)), s.capture_history[11][63][5]);
     try expectEqual(@as(i16, 33), s.pawn_correction[1][last_key]);
     try expectEqual(@as(i16, -33), s.nonpawn_correction[1][1][last_key]);
 
     s.reset_heuristics(true);
-    try expectEqual(@as(i16, 0), s.history[1][1][63][1][63]);
-    try expectEqual(@as(i16, 0), s.continuation[11][63][11][63]);
+    try expectEqual(@as(i16, 0), s.move_histories.main[1][1][63][1][63]);
+    try expectEqual(@as(i16, 0), s.move_histories.continuation[11][63][11][63]);
     try expectEqual(@as(i16, 0), s.capture_history[11][63][5]);
     try expectEqual(@as(i16, 0), s.pawn_correction[1][last_key]);
     try expectEqual(@as(i16, 0), s.nonpawn_correction[1][1][last_key]);
@@ -541,7 +541,7 @@ test "search: moves are not pruned while every move searched so far is mated" {
         if (!allows_mate_in_one(f.pos, move)) {
             saves_itself = true;
         } else if (!move.is_capture()) {
-            search.quiet_history_entry(&s.history[@backingInt(f.pos.turn)], threatened, move).* = MATED_MOVES_COME_FIRST;
+            search.quiet_history_entry(&s.move_histories.main[@backingInt(f.pos.turn)], threatened, move).* = MATED_MOVES_COME_FIRST;
         }
     }
     try expect(saves_itself);
@@ -589,8 +589,8 @@ test "unanswered move: a quiet move gains the main and the continuation history,
     s.move_history[1] = move;
     s.moved_piece_history[1] = .WHITE_KNIGHT;
     s.threatened_history[1] = 0;
-    const main = search.quiet_history_entry(&s.history[0], 0, move);
-    const continuation = &s.continuation[types.Piece.BLACK_PAWN.pure_index()][@backingInt(types.Square.e5)][types.Piece.WHITE_KNIGHT.pure_index()][move.to];
+    const main = search.quiet_history_entry(&s.move_histories.main[0], 0, move);
+    const continuation = &s.move_histories.continuation[types.Piece.BLACK_PAWN.pure_index()][@backingInt(types.Square.e5)][types.Piece.WHITE_KNIGHT.pure_index()][move.to];
 
     s.credit_unanswered_move(.White, 100);
     try expectEqual(@as(i16, 100), main.*);

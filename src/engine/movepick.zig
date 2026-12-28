@@ -208,7 +208,7 @@ const SearchContext = struct {
     killers: [2]types.Move,
     counter_move: types.Move,
     history: *const search.QuietHistory,
-    pawn_history: *const search.PawnHistory,
+    pawn_history: *const search.PieceToHistory,
     continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable,
     continuation_weights: [search.CONTINUATION_PLIES_AGO.len]i32,
 
@@ -220,7 +220,7 @@ const SearchContext = struct {
                 if (ply < plies_ago + 1) continue;
                 const prev = searcher.move_history[ply - plies_ago - 1];
                 if (prev.to_u16() == 0) continue;
-                table.* = &searcher.continuation[searcher.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to];
+                table.* = &searcher.move_histories.continuation[searcher.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to];
             }
         }
         const last = if (ply > 0) searcher.move_history[ply - 1] else types.Move.empty();
@@ -230,7 +230,7 @@ const SearchContext = struct {
             .hashmove = hashmove,
             .killers = searcher.killer[ply],
             .counter_move = if (ply >= 1) searcher.counter_moves[@backingInt(pos.turn)][last.from][last.to] else types.Move.empty(),
-            .history = &searcher.history[@backingInt(pos.turn)],
+            .history = &searcher.move_histories.main[@backingInt(pos.turn)],
             .pawn_history = searcher.pawn_history_of(pos),
             .continuations = continuations,
             .continuation_weights = .{ parameters.ContHistWeight1, parameters.ContHistWeight2, parameters.ContHistWeight4 },

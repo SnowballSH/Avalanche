@@ -310,6 +310,19 @@ pub fn shutdown_helpers() void {
 
 pub const PieceToHistory = [types.N_PIECE_KINDS][types.N_SQUARES]i16;
 pub const ContinuationHistory = [types.N_PIECE_KINDS][types.N_SQUARES]PieceToHistory;
+const PAWN_HISTORY_SIZE = 512;
+
+/// The histories that order quiet moves, in one block because they are read at random at every node.
+pub const MoveHistories = struct {
+    main: [types.N_COLORS]QuietHistory,
+    by_pawns: [PAWN_HISTORY_SIZE]PieceToHistory,
+    continuation: ContinuationHistory,
+
+    comptime {
+        if (@sizeOf(MoveHistories) > HUGE_PAGE) @compileError("the move histories no longer fit one huge page");
+    }
+};
+const HUGE_PAGE = 2 << 20;
 pub const CONTINUATION_PLIES_AGO = [_]usize{ 0, 1, 3 };
 
 pub const CrossThreadState = struct {
@@ -344,11 +357,6 @@ fn zero_or_halve(comptime Entry: type, table: anytype, comptime zero: bool) void
 
 /// Indexed by whether the opponent attacks the origin square, the origin, whether it attacks the target square, and the target.
 pub const QuietHistory = [2][64][2][64]i16;
-
-const PAWN_HISTORY_SIZE = 512;
-
-/// Of one pawn structure, indexed by the piece that moves and its target.
-pub const PawnHistory = [12][64]i16;
 
 pub inline fn quiet_history_entry(history: anytype, threatened: types.Bitboard, move: types.Move) @TypeOf(&history[0][0][0][0]) {
     const from_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.from)));
@@ -398,11 +406,9 @@ pub const Searcher = struct {
     pv_size: [MAX_PLY + 1]usize = undefined,
 
     killer: [MAX_PLY + 1][2]types.Move = undefined,
-    history: [2]QuietHistory = undefined,
-    pawn_history: [PAWN_HISTORY_SIZE]PawnHistory = undefined,
 
     counter_moves: [2][64][64]types.Move = undefined,
-    continuation: *align(platform.large_memory.ALIGNMENT) ContinuationHistory,
+    move_histories: *align(platform.large_memory.ALIGNMENT) MoveHistories,
     capture_history: [12][64][6]i16 = undefined,
     pawn_correction: [2][CORRHIST_SIZE]i16 = undefined,
     nonpawn_correction: [2][2][CORRHIST_SIZE]i16 = undefined,
@@ -450,7 +456,7 @@ pub const Searcher = struct {
         const board = platform.allocator.create(position.Position) catch platform.fatal("out of memory: root position of a searcher", .{});
         board.init();
         self.* = .{
-            .continuation = platform.large_memory.create(ContinuationHistory, "search") catch platform.fatal("out of memory: continuation history", .{}),
+            .move_histories = platform.large_memory.create(MoveHistories, "search") catch platform.fatal("out of memory: move histories", .{}),
             .root_board = board,
         };
         self.hash_history = KeyHistory.init(platform.allocator, position.HISTORY_CAPACITY) catch platform.fatal("out of memory: key history of a searcher", .{});
@@ -465,7 +471,7 @@ pub const Searcher = struct {
 
     pub fn deinit(self: *Searcher) void {
         self.hash_history.deinit(platform.allocator);
-        platform.large_memory.destroy(ContinuationHistory, self.continuation);
+        platform.large_memory.destroy(MoveHistories, self.move_histories);
         self.root_board.deinit();
         platform.allocator.destroy(self.root_board);
     }
@@ -507,15 +513,15 @@ pub const Searcher = struct {
         if (ply < plies_ago + 1) return 0;
         const prev = self.move_history[ply - plies_ago - 1];
         if (prev.to_u16() == 0) return 0;
-        return self.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
+        return self.move_histories.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
     }
 
-    pub inline fn pawn_history_of(self: *Searcher, pos: *const position.Position) *PawnHistory {
-        return &self.pawn_history[pos.pawn_hash % PAWN_HISTORY_SIZE];
+    pub inline fn pawn_history_of(self: *Searcher, pos: *const position.Position) *PieceToHistory {
+        return &self.move_histories.by_pawns[pos.pawn_hash % PAWN_HISTORY_SIZE];
     }
 
     inline fn quiet_history(self: *Searcher, color: types.Color, threatened: types.Bitboard, move: types.Move) *i16 {
-        return quiet_history_entry(&self.history[@backingInt(color)], threatened, move);
+        return quiet_history_entry(&self.move_histories.main[@backingInt(color)], threatened, move);
     }
 
     /// The opponent's quiet move is judged by what it did to the static evaluation, whatever the search of this node finds.
@@ -544,7 +550,7 @@ pub const Searcher = struct {
             const earlier_ply = move_ply - plies_ago - 1;
             const earlier = self.move_history[earlier_ply];
             if (earlier.to_u16() == 0) continue;
-            add_with_gravity(&self.continuation[self.moved_piece_history[earlier_ply].pure_index()][earlier.to][piece][move.to], bonus);
+            add_with_gravity(&self.move_histories.continuation[self.moved_piece_history[earlier_ply].pure_index()][earlier.to][piece][move.to], bonus);
         }
     }
 
@@ -604,9 +610,9 @@ pub const Searcher = struct {
         @memset(&self.reduction_history, 0);
         @memset(&self.cutoff_count, 0);
 
-        zero_or_halve(i16, &self.history, total_reset);
-        zero_or_halve(i16, &self.pawn_history, total_reset);
-        zero_or_halve(i16, self.continuation, total_reset);
+        zero_or_halve(i16, &self.move_histories.main, total_reset);
+        zero_or_halve(i16, &self.move_histories.by_pawns, total_reset);
+        zero_or_halve(i16, &self.move_histories.continuation, total_reset);
         zero_or_halve(i16, &self.capture_history, total_reset);
         if (total_reset) {
             @memset(table_entries(i16, &self.pawn_correction), 0);
@@ -1935,7 +1941,7 @@ pub const Searcher = struct {
                             const prev = self.move_history[self.ply - plies_ago - 1];
                             if (prev.to_u16() == 0) continue;
 
-                            const slot = &self.continuation[self.moved_piece_history[self.ply - plies_ago - 1].pure_index()][prev.to][pos.mailbox[m.from].pure_index()][m.to];
+                            const slot = &self.move_histories.continuation[self.moved_piece_history[self.ply - plies_ago - 1].pure_index()][prev.to][pos.mailbox[m.from].pure_index()][m.to];
                             const cont_hist = @as(i32, slot.*) * adj;
                             const bonus = if (is_best) adj else -adj;
                             slot.* += @intCast(bonus - @divTrunc(cont_hist, max_history));
