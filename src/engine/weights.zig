@@ -159,7 +159,12 @@ fn prepare_compact_rows() void {
     compact = null;
     const block = compact_block orelse large_memory.create(CompactRows, "network") catch platform.fatal("out of memory: network", .{});
     compact_block = block;
-    if (compact_rows.encode_all(block, &MODEL.layer_1)) compact = block;
+    if (compact_rows.encode_all(block, &MODEL.layer_1)) {
+        compact = block;
+    } else {
+        large_memory.destroy(CompactRows, block);
+        compact_block = null;
+    }
 }
 
 fn prepare() void {

@@ -630,6 +630,15 @@ def zig_snippet(theta: FloatArray, x_variable: XVariable) -> str:
     return f"// m = {note}\nconst AS: [4]f64 = .{{ {midpoint} }};\nconst BS: [4]f64 = .{{ {width} }};\n"
 
 
+def score_units_note(data_format: DataFormat) -> str:
+    if data_format is PGN:
+        return "SCORE_UNITS in wdl.zig: as in the build that played the games."
+    return (
+        "SCORE_UNITS in wdl.zig: .search for data whose settings name the scale 860/1024, "
+        ".scaled_by_material for data of 5.0.0 and earlier."
+    )
+
+
 DEFAULT_DATA = "data/old_data/*.viribin"
 MAX_DEFAULT_WORKERS = 48
 
@@ -724,6 +733,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.emit:
         args.emit.write_text(snippet, encoding="utf-8")
         print(f"wrote {args.emit}")
+    print(score_units_note(data_format))
     return 0
 
 

@@ -4,6 +4,7 @@ const std = @import("std");
 const platform = @import("../../platform.zig");
 const types = @import("../../chess/types.zig");
 const position = @import("../../chess/position.zig");
+const fen_format = @import("../../chess/fen.zig");
 const weights = @import("../weights.zig");
 const hce = @import("../hce.zig");
 const bench = @import("../bench.zig");
@@ -253,7 +254,9 @@ const Positions = struct {
         self.file = file;
         var raw_lines = std.mem.splitScalar(u8, file, '\n');
         while (raw_lines.next()) |raw| {
-            if (parse_line(raw)) |line| try self.lines.append(platform.allocator, line);
+            const line = parse_line(raw) orelse continue;
+            try fen_format.validate(line.fen);
+            try self.lines.append(platform.allocator, line);
         }
         if (self.lines.items.len == 0) return error.NoPositions;
         return self;
@@ -300,6 +303,15 @@ fn max_abs(values: []const i32) u32 {
     return result;
 }
 
+fn report_compact_rows(layer_1: *const FeatureWeights, out: *std.Io.Writer) !void {
+    const corrections = compact_rows.most_corrections(layer_1);
+    try out.print("compact feature rows: {s}, {d}/{d} corrections in the fullest row\n", .{
+        if (corrections <= compact_rows.MAX_CORRECTIONS) "yes" else "NO, accumulator updates are slower",
+        corrections,
+        compact_rows.MAX_CORRECTIONS,
+    });
+}
+
 fn report_parity(path: []const u8, net: *const Net, measured: *const Measurement, compare_incremental: bool, out: *std.Io.Writer) !void {
     try out.print("nnue-parity: {s}, {d} positions, mean |eval| {d:.1} cp, max |eval| {d:.1} cp\n", .{ path, measured.magnitude.count, measured.magnitude.mean(), measured.magnitude.max });
     try out.print("  integer vs float forward pass:        max {d:.3} cp, mean {d:.3} cp\n", .{ measured.float.max, measured.float.mean() });
@@ -314,12 +326,8 @@ fn report_parity(path: []const u8, net: *const Net, measured: *const Measurement
         max_abs(std.mem.bytesAsSlice(i32, std.mem.asBytes(&net.head.l3_weights))),
         head_multi.WEIGHT_LIMIT,
     });
-    const corrections = compact_rows.most_corrections(&net.layer_1);
-    try out.print("  compact feature rows:                 {s}, {d}/{d} corrections in the fullest row\n", .{
-        if (corrections <= compact_rows.MAX_CORRECTIONS) "yes" else "NO, accumulator updates are slower",
-        corrections,
-        compact_rows.MAX_CORRECTIONS,
-    });
+    try out.writeAll("  ");
+    try report_compact_rows(&net.layer_1, out);
     if (measured.trainer_evaluations.count > 0) {
         try out.print("  integer vs trainer evaluations:       max {d:.3} cp, mean {d:.3} cp ({d} positions)\n", .{ measured.trainer_evaluations.max, measured.trainer_evaluations.mean(), measured.trainer_evaluations.count });
     }
@@ -438,7 +446,10 @@ fn run_reorder(args: []const []const u8, out: *std.Io.Writer) !u8 {
         try out.print("nnue-reorder: the evaluation of '{s}' changed\n", .{line.fen});
         return 1;
     }
-    try std.Io.Dir.cwd().writeFile(platform.io, .{ .sub_path = args[2], .data = std.mem.asBytes(reordered) });
+    std.Io.Dir.cwd().writeFile(platform.io, .{ .sub_path = args[2], .data = std.mem.asBytes(reordered), .flags = .{ .exclusive = true } }) catch |err| {
+        try out.print("nnue-reorder: cannot write '{s}' ({s})\n", .{ args[2], @errorName(err) });
+        return 1;
+    };
     try out.print("nnue-reorder: wrote {s}; non-zero L1 blocks per position {d:.1} -> {d:.1} of {d}, {d} positions evaluated the same\n", .{
         args[2],
         activity.blocks_per_position(&neuron_order.unchanged),
@@ -549,6 +560,8 @@ fn run_speed(out: *std.Io.Writer) !u8 {
         checksum,
     });
     if (comptime weights.HEAD == .multi) try report_multi_stages(samples, out);
+    try out.writeAll("nnue-speed: ");
+    try report_compact_rows(&weights.MODEL.layer_1, out);
     return 0;
 }
 

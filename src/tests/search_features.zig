@@ -474,6 +474,18 @@ test "search: a repetition that is offered is worth a draw, also where the moves
     }
 }
 
+test "search: a draw by a repetition on offer does not show the line of a losing move" {
+    var f = try support.SearchFixture.init("k7/8/8/8/8/8/4Q3/7K w - - 0 1");
+    defer f.deinit();
+    const s = f.searcher;
+    try play_below_the_root(&f, &.{ "h1h2", "a8a7", "h2h1" });
+
+    // The search leaves out the move that repeats, as if it had been pruned.
+    s.exclude_move[1] = types.Move.new_from_to(.a7, .a8);
+    try expectEqual(@as(i32, 0), negamax_below_the_root(&f, .PV, 4, -5000, 5000));
+    try expectEqual(@as(usize, 0), s.pv_size[1]);
+}
+
 test "search: no move better than a repetition that is offered leaves an upper bound in the table" {
     var f = try support.SearchFixture.init("k7/8/8/8/8/8/4Q3/7K w - - 0 1");
     defer f.deinit();

@@ -3,6 +3,7 @@ const platform = @import("../platform.zig");
 const types = @import("../chess/types.zig");
 const position = @import("../chess/position.zig");
 const hce = @import("../engine/hce.zig");
+const large_memory = @import("../platform/large_memory.zig");
 const weights = @import("../engine/weights.zig");
 const bench = @import("../engine/bench.zig");
 const options = @import("../engine/uci/options.zig");
@@ -10,6 +11,7 @@ const arch = @import("../engine/nnue/arch.zig");
 const head_single = @import("../engine/nnue/head_single.zig");
 const head_multi = @import("../engine/nnue/head_multi.zig");
 const compact_rows = @import("../engine/nnue/compact_rows.zig");
+const neuron_order = @import("../engine/nnue/neuron_order.zig");
 const parity = @import("../engine/nnue/parity.zig");
 const support = @import("support.zig");
 const expect = std.testing.expect;
@@ -491,6 +493,26 @@ fn random_network(seed: u64, range: parity.RandomRange) !*parity.Net {
     return net;
 }
 
+test "multi net: another order of the neurons moves weights and changes no evaluation" {
+    support.init_tables();
+    const net = try random_network(0x5eed_0008, .trained_magnitude);
+    defer std.testing.allocator.destroy(net);
+    const reordered = try std.testing.allocator.create(parity.Net);
+    defer std.testing.allocator.destroy(reordered);
+    var order = neuron_order.unchanged;
+    var prng = std.Random.DefaultPrng.init(0x5eed_0009);
+    prng.random().shuffle(u16, &order);
+    neuron_order.apply(net, &order, reordered);
+    try std.testing.expect(!std.mem.eql(i16, &net.layer_1, &reordered.layer_1));
+
+    const pos = try support.new_position();
+    defer support.destroy_position(pos);
+    for (bench.FENS) |fen| {
+        pos.set_fen(fen);
+        try expectEqual(parity.evaluate(net, pos).integer, parity.evaluate(reordered, pos).integer);
+    }
+}
+
 test "multi net: a file in the documented layout round-trips" {
     if (weights.NUM_INPUT_BUCKETS != 16) return error.SkipZigTest;
     support.init_tables();
@@ -705,11 +727,17 @@ test "multi net: networks whose rows can and cannot be compact follow each other
 
     const beyond_i8 = [_]i16{ 128, -129, 1000, std.math.maxInt(i16), std.math.minInt(i16) };
     const plies = 40;
+    var bytes_with_table: usize = 0;
     for ([_]usize{ compact_rows.MAX_CORRECTIONS, compact_rows.MAX_CORRECTIONS + 1, compact_rows.MAX_CORRECTIONS }) |per_row| {
         set_wide_weights_of_every_row(net, compact_rows.MAX_CORRECTIONS + 1, &.{0});
         set_wide_weights_of_every_row(net, per_row, &beyond_i8);
         try weights.install(std.mem.asBytes(net));
         try expectEqual(per_row <= compact_rows.MAX_CORRECTIONS, weights.compact != null);
+        if (weights.compact != null) {
+            bytes_with_table = large_memory.live_bytes();
+        } else {
+            try std.testing.expect(bytes_with_table - large_memory.live_bytes() >= weights.INPUT_SIZE * @sizeOf(compact_rows.CompactRow));
+        }
 
         pos.set_fen(types.KIWIPETE_FEN);
         try expect_accumulators_rebuilt(pos);

@@ -214,5 +214,4 @@ different load and their other shares are not comparable.
   keys, mailbox, the top undo entries) are a few cache lines that stay in the first-level cache
   through a search, no profile line pointed at them, and the layout of a plain Zig struct is the
   compiler's to choose.
-- **`evaluate_mode`** counts the knights, bishops, rooks and queens twice, for the phase and for
-  the material scale. The whole function is 0.7% of `bench`, most of it the call into the network.
+- **`evaluate_mode`** counts the knights, bishops, rooks and queens for the phase. The whole function is 0.7% of `bench`, most of it the call into the network.

@@ -34,7 +34,7 @@ pub const Summary = struct {
     seconds: f64 = 0,
     seed: u64 = 0,
     /// 1024ths of the network's output in the recorded scores, before the fifty-move counter.
-    network_scale: i32 = hce.EVAL_SCALE,
+    network_scale: i32 = hce.DEFAULT_NETWORK_SCALE,
     raw_eval: bool = false,
 };
 
@@ -744,7 +744,7 @@ pub const Datagen = struct {
         std.debug.print("Format:    {s}\n", .{if (c.format == .viri) "viriformat binpack" else "bulletformat"});
         std.debug.print("Nodes:     {} soft, {} hard\n", .{ c.soft_nodes, c.hard_nodes() });
         std.debug.print("Opening:   {}-{} plies, book {}-{} plies, SEE >= {}\n", .{ c.random_plies_min, plies_max, c.book_random_plies_min, book_plies_max, c.random_move_see_threshold });
-        std.debug.print("Eval:      {s}\n", .{if (c.raw_eval) "raw network output (raweval=true)" else "scaled (raweval=false)"});
+        std.debug.print("Eval:      {s}\n", .{if (c.raw_eval) "raw network output (raweval=true)" else std.fmt.comptimePrint("network output scaled by {d}/1024 (raweval=false)", .{hce.DEFAULT_NETWORK_SCALE})});
         std.debug.print("TT:        {} MB per side per worker\n", .{c.datagen_tt_mb});
         std.debug.print("Threads:   {}\n", .{num_threads});
         std.debug.print("Positions: {}\n", .{c.positions_target});

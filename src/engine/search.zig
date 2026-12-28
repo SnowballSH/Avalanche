@@ -141,7 +141,7 @@ pub fn uci_centipawns(score: i32) i32 {
 }
 
 fn shown_score(pos: *const position.Position, score: i32) i32 {
-    if (is_tablebase_or_mate(score)) return score;
+    if (wdl_model.SCORE_UNITS == .search or is_tablebase_or_mate(score)) return score;
     return std.math.clamp(hce.in_win_rate_model_units(pos, score), 1 - TB_SCORE_FLOOR, TB_SCORE_FLOOR - 1);
 }
 
@@ -1946,7 +1946,10 @@ pub const Searcher = struct {
         }
 
         // The repetition is there also if the move that repeats was pruned.
-        if (alpha_to_beat > initial_alpha) best_score = @max(best_score, alpha_to_beat);
+        if (alpha_to_beat > initial_alpha and best_score < alpha_to_beat) {
+            best_score = alpha_to_beat;
+            self.pv_size[self.ply] = 0;
+        }
         best_score = std.math.clamp(best_score, tb_min, tb_max);
 
         if (best_score <= initial_alpha and self.ply >= 1 and self.exclude_move[self.ply].to_u16() == 0) {
@@ -2226,6 +2229,7 @@ test "aspiration window: an edge is opened by a decided score or beyond every ev
 }
 
 test "info line: a score is shown in the units of the win-rate model, a mate and a tablebase win as they are" {
+    if (wdl_model.SCORE_UNITS == .search) return error.SkipZigTest;
     const pos = try std.testing.allocator.create(position.Position);
     defer std.testing.allocator.destroy(pos);
     pos.init();

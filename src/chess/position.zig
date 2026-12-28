@@ -378,15 +378,6 @@ pub const Position = struct {
         return val;
     }
 
-    pub inline fn phase_material(self: *const Position) i32 {
-        var val: i32 = 0;
-        val += see.SeeWeight[1] * types.popcount(self.piece_bitboards[types.Piece.WHITE_KNIGHT.index()] | self.piece_bitboards[types.Piece.BLACK_KNIGHT.index()]);
-        val += see.SeeWeight[2] * types.popcount(self.piece_bitboards[types.Piece.WHITE_BISHOP.index()] | self.piece_bitboards[types.Piece.BLACK_BISHOP.index()]);
-        val += see.SeeWeight[3] * types.popcount(self.piece_bitboards[types.Piece.WHITE_ROOK.index()] | self.piece_bitboards[types.Piece.BLACK_ROOK.index()]);
-        val += see.SeeWeight[4] * types.popcount(self.piece_bitboards[types.Piece.WHITE_QUEEN.index()] | self.piece_bitboards[types.Piece.BLACK_QUEEN.index()]);
-        return val;
-    }
-
     pub inline fn prefetch_key_after(self: *const Position, move: types.Move) u64 {
         const from = move.from;
         const to = move.to;

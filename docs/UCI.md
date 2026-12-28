@@ -140,9 +140,9 @@ their scores unscaled with the pawn value of the build that played them.
 The evaluation scale of those games followed the material on the board, that of the search no longer
 does (docs/SEARCH.md, "Evaluation scale"), so a score is converted with the material and the fifty-move
 counter of the root before it goes through the model or is printed. Scores in PGN files are therefore still in the model's units.
-Those in `datagen` files are internal: a model fitted on data written since then (`network_scale` in the
-summary line, docs/DATAGEN.md) has to be used without the conversion, so `shown_score` in
-`src/engine/search.zig` then has to stop calling `in_win_rate_model_units`.
+Those in `datagen` files are internal: a model fitted on data written since then is used without the
+conversion. `SCORE_UNITS` in `src/engine/wdl.zig`, next to the coefficients, says which of the two they
+are; `fit_wdl.py` prints which value belongs to its result.
 
 To refit it for a new network, run `python3 scripts/fit_wdl.py --data '<its training data>/*.viribin'`
 on held-out self-play chunks, or `--format pgn --score-scale <PAWN_VALUE of the build that played the
