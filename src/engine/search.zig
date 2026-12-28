@@ -517,7 +517,7 @@ pub const Searcher = struct {
     }
 
     pub inline fn pawn_history_of(self: *Searcher, pos: *const position.Position) *PieceToHistory {
-        return &self.move_histories.by_pawns[pos.pawn_hash % PAWN_HISTORY_SIZE];
+        return &self.move_histories.by_pawns[@as(usize, @intCast(pos.pawn_hash % PAWN_HISTORY_SIZE))];
     }
 
     inline fn quiet_history(self: *Searcher, color: types.Color, threatened: types.Bitboard, move: types.Move) *i16 {
