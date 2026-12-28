@@ -351,6 +351,10 @@ pub inline fn quiet_history_entry(history: anytype, threatened: types.Bitboard, 
     return &history[from_threatened][move.from][to_threatened][move.to];
 }
 
+inline fn add_with_gravity(entry: *i16, bonus: i32) void {
+    entry.* += @intCast(bonus - @divTrunc(@as(i32, entry.*) * @as(i32, @intCast(@abs(bonus))), parameters.HistoryGravityMax));
+}
+
 pub const Searcher = struct {
     shared: CrossThreadState align(std.atomic.cache_line) = .{},
 
@@ -514,9 +518,24 @@ pub const Searcher = struct {
 
         const mover_loss = static_eval + eval_before;
         const bonus = std.math.clamp(parameters.EvalSwingOffset - parameters.EvalSwingMultiplier * mover_loss, -parameters.EvalSwingMax, parameters.EvalSwingMax);
-        const entry = self.quiet_history(mover, self.threatened_history[move_ply], move);
-        const gravity = @divTrunc(@as(i32, entry.*) * @as(i32, @intCast(@abs(bonus))), parameters.HistoryGravityMax);
-        entry.* += @intCast(bonus - gravity);
+        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), bonus);
+    }
+
+    /// The opponent's quiet move has no answer that reaches alpha.
+    pub fn credit_unanswered_move(self: *Searcher, mover: types.Color, bonus: i32) void {
+        const move_ply = self.ply - 1;
+        const move = self.move_history[move_ply];
+        if (move.to_u16() == 0 or move.is_capture() or move.is_promotion()) return;
+
+        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), bonus);
+        const piece = self.moved_piece_history[move_ply].pure_index();
+        for (CONTINUATION_PLIES_AGO) |plies_ago| {
+            if (move_ply < plies_ago + 1) break;
+            const earlier_ply = move_ply - plies_ago - 1;
+            const earlier = self.move_history[earlier_ply];
+            if (earlier.to_u16() == 0) continue;
+            add_with_gravity(&self.continuation[self.moved_piece_history[earlier_ply].pure_index()][earlier.to][piece][move.to], bonus);
+        }
     }
 
     /// A late move was searched at reduced depth on the assumption that it is bad for its side. The static evaluation
@@ -1911,6 +1930,10 @@ pub const Searcher = struct {
                     }
                 }
             }
+        }
+
+        if (best_score <= initial_alpha and self.ply >= 1 and self.exclude_move[self.ply].to_u16() == 0) {
+            self.credit_unanswered_move(opp_color, @divTrunc(adj, 2));
         }
 
         // The repetition is there also if the move that repeats was pruned.

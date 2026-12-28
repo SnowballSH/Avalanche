@@ -575,3 +575,29 @@ test "reverse futility: a node far above beta returns at once, unless the table 
     try expectEqual(@as(u64, 1), try nodes_far_above_beta(0));
     try expect(try nodes_far_above_beta(1) > 1);
 }
+
+test "unanswered move: a quiet move gains the main and the continuation history, a capture neither" {
+    var f = try support.SearchFixture.init(types.DEFAULT_FEN);
+    defer f.deinit();
+    const s = f.searcher;
+    s.reset_heuristics(true);
+
+    const move = try f.move("g1f3");
+    s.ply = 2;
+    s.move_history[0] = types.Move.new_from_to(.e7, .e5);
+    s.moved_piece_history[0] = .BLACK_PAWN;
+    s.move_history[1] = move;
+    s.moved_piece_history[1] = .WHITE_KNIGHT;
+    s.threatened_history[1] = 0;
+    const main = search.quiet_history_entry(&s.history[0], 0, move);
+    const continuation = &s.continuation[types.Piece.BLACK_PAWN.pure_index()][@backingInt(types.Square.e5)][types.Piece.WHITE_KNIGHT.pure_index()][move.to];
+
+    s.credit_unanswered_move(.White, 100);
+    try expectEqual(@as(i16, 100), main.*);
+    try expectEqual(@as(i16, 100), continuation.*);
+
+    s.move_history[1] = types.Move.new_from_to_flag(.g1, .f3, .CAPTURE);
+    s.credit_unanswered_move(.White, 100);
+    try expectEqual(@as(i16, 100), main.*);
+    try expectEqual(@as(i16, 100), continuation.*);
+}

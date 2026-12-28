@@ -399,6 +399,9 @@
 - Once a move has raised alpha in a PV node below the root, the moves after it are
   searched one ply shallower (depths 3 to 11). They have a good move to beat now,
   and most of them do not.
+- A node where no move reaches alpha raises the histories of the quiet move that
+  led to it, the main one and the continuations, by half the bonus the node's own
+  best move would have had. Until now a move learned from a refutation only.
 
 ## Move picking
 
