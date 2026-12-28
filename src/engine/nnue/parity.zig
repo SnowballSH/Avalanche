@@ -304,6 +304,7 @@ fn max_abs(values: []const i32) u32 {
 }
 
 fn report_compact_rows(layer_1: *const FeatureWeights, out: *std.Io.Writer) !void {
+    if (comptime platform.is_wasm) return out.writeAll("compact feature rows: not used by the WebAssembly build\n");
     const corrections = compact_rows.most_corrections(layer_1);
     try out.print("compact feature rows: {s}, {d}/{d} corrections in the fullest row\n", .{
         if (corrections <= compact_rows.MAX_CORRECTIONS) "yes" else "NO, accumulator updates are slower",

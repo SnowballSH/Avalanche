@@ -72,7 +72,7 @@ fn run_datagen(args: []const []const u8) !void {
 
     var path_buf: [datagen.DEFAULT_OUTPUT_PATH_CAPACITY]u8 = undefined;
     const out = opts.out orelse datagen.default_output_path(&path_buf, seed, opts.format);
-    gen.print_banner(opts.threads, out);
+    gen.prints_settings = true;
     gen.start(opts.threads, out) catch |err| std.process.exit(if (err == error.WorkerFailed) 1 else 2);
 
     var buffer: [512]u8 = undefined;

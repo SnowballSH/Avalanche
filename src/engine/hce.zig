@@ -9,7 +9,7 @@ pub inline fn is_near_mate(score: i32) bool {
     return score >= MateScore - MaxMate or score <= -MateScore + MaxMate;
 }
 
-const EVAL_SCALE_UNIT: i32 = 1000;
+pub const EVAL_SCALE_UNIT: i32 = 1000;
 
 /// The scale the default network was tested with, `EVAL_SCALE_UNIT` for its output as it is.
 pub const DEFAULT_EVAL_SCALE: i32 = EVAL_SCALE_UNIT;

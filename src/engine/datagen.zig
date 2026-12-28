@@ -662,6 +662,7 @@ pub const Datagen = struct {
     config: DatagenConfig,
     timer: types.Timer = undefined,
     output_failure: ?anyerror = null,
+    prints_settings: bool = false,
 
     pub fn new(config: DatagenConfig, seed: u64) Datagen {
         return .{ .seed = seed, .config = config };
@@ -706,6 +707,7 @@ pub const Datagen = struct {
             return error.OutputNotCreated;
         };
         defer file.close(platform.io);
+        if (self.prints_settings) self.print_banner(num_threads, out_path);
         self.output = .{ .file = file, .positions_target = self.config.positions_target };
         self.timer = types.Timer.start();
 
@@ -736,7 +738,8 @@ pub const Datagen = struct {
         }
     }
 
-    pub fn print_banner(self: *const Datagen, num_threads: usize, out_path: []const u8) void {
+    /// Called once the output file exists: scripts/datagen.sh keeps this text next to the file it names.
+    fn print_banner(self: *const Datagen, num_threads: usize, out_path: []const u8) void {
         const c = self.config;
         const plies_max = c.random_plies_min + c.random_plies_range -| 1;
         const book_plies_max = c.book_random_plies_min + c.book_random_plies_range -| 1;

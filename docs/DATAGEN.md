@@ -333,7 +333,7 @@ louder or quieter, which mis-measures it in an SPRT. Measure the candidate again
 Avalanche netscale net=<candidate.nnue> ref=<reference.nnue> positions=<file.epd> [limit=<n>]
 ```
 
-then give the candidate `EvalScale=<eval_scale>` in the SPRT (the reference keeps the default 1000).
+then give the candidate `EvalScale=<eval_scale>` in the SPRT (the reference keeps its default).
 
 Both networks are evaluated by the build that runs the tool, so both must have its architecture (`-Dhead`, see
 [NNUE.md](NNUE.md)): the default build compares multi-layer networks, and to compare two single-layer networks,

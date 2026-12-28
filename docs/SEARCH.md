@@ -146,8 +146,6 @@
   other moves, up to `NodeTmMax` percent. Without `movestogo`,
   `TmHardFactor` / 1024 of the clock (and two increments) is the most a move can
   take.
-- The planned time and a soft node limit stop no search before its second
-  iteration. Up to 5.0.0 that held only for the first search of a process.
 - All three are set so that easy moves get less and hard moves more than before:
   5 for 3, 260 for 200, 95 for 64. The three together gave +20.5 Elo (standard
   error 5.1) in 1,232 games against the old values, after every one of them had
@@ -163,6 +161,8 @@
   same way: a multiplier of 7 with a minimum of 42 (+3.1, 4.8), and 330 and 130
   for the two limits (-5.0, 4.8). Giving a move more time when its score is below
   that of the move before gained +2.2 (2.0) in four rounds and was left out.
+- The planned time and a soft node limit stop no search before its second
+  iteration. Up to 5.0.0 that held only for the first search of each searcher.
 
 ## Time and a falling score
 
