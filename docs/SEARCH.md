@@ -391,8 +391,8 @@
   extensions they gave +8.0 (95% interval 0.0 to +15.9) in 2,400 games at 20,000
   nodes a move against the engine without the six.
 - Reverse futility pruning leaves out a node that the table knows as a PV node.
-  The mark (`was_pv`) is kept when the position is stored again from another
-  node type.
+  The mark (`was_pv`) is kept when the main search stores the position again from
+  another node type; the stores of ProbCut and quiescence search clear it.
 - Late moves are reduced one ply less where the correction histories move the
   evaluation by more than `LMRCorrectionMargin`: the network is known to be wrong
   about positions like this one.
@@ -401,7 +401,8 @@
   and most of them do not.
 - A node where no move reaches alpha raises the histories of the quiet move that
   led to it, the main one and the continuations, by half the bonus the node's own
-  best move would have had. Until now a move learned from a refutation only.
+  best move would have had. Without this rule a move learns from what follows it
+  only through the evaluation swing.
 - Quiet moves have one more history, by the pawn structure (512 slots by the pawn
   key), the piece and its target: where a piece belongs depends on the pawns. It
   counts in the move order like the main history and learns with it, and is not

@@ -13,7 +13,7 @@ waits for them to go idle again, instead of spawning and joining one OS thread
 per move and became the dominant cost at high thread counts.
 
 A worker owns its `Searcher`: the worker thread allocates and initialises it
-after NUMA placement, so its 11.8 MiB of tables are first touched, and
+after NUMA placement, so its 12.6 MiB of tables are first touched, and
 therefore physically allocated, on the node the thread runs on. The largest
 of them, the evaluator's 10 MiB block and the 1.1 MiB continuation history, are
 on huge pages where the OS has them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is

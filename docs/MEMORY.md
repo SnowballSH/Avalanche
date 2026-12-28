@@ -10,11 +10,11 @@ Where the engine's large data lives, which of it is on huge pages, and why.
 | Network weights              | 24.2 MiB             | process, read-only            | the output head only, where the compact rows are used      |
 | Compact feature rows         | 14.3 MiB             | process, read-only            | two or three random rows of 1 KiB and a line of corrections per perspective per node (docs/NNUE.md) |
 | Continuation history         | 1.1 MiB              | each search thread            | a few 1.5 KiB sub-tables per node, chosen by the last moves |
-| `Searcher` (other histories) | 508 KiB              | each search thread            | random: corrections 192 KiB, butterfly 64 KiB, PV 79 KiB  |
+| `Searcher` (other histories) | 1.2 MiB              | each search thread            | random: pawn history 768 KiB (one 1.5 KiB sub-table per node), corrections 192 KiB, butterfly 64 KiB, PV 79 KiB |
 | Evaluator storage            | 10 MiB               | each `Position`               | two adjacent 4 KiB accumulator frames per node, by ply, and one random 8-byte entry of the 8 MiB evaluation cache |
 | `Position` with Finny table  | 239 KiB              | each `Position`               | board state every node, one 2 KiB Finny entry per refresh; 102 KiB of it is the undo stack (docs/BOARD.md), one 48-byte entry per ply |
 
-A search thread therefore owns 11.8 MiB, not counting its 64 MiB of mostly untouched stack, which
+A search thread therefore owns 12.6 MiB, not counting its 64 MiB of mostly untouched stack, which
 Windows nevertheless counts against the commit limit (docs/THREADS.md, "Smaller items").
 
 With 4 KiB pages the first four rows alone are thousands of pages, far beyond the 64 to 96
@@ -208,7 +208,7 @@ absolute counts are not those of a build that also has the later changes.
 
 ## The per-thread data, reviewed for cache and TLB behaviour
 
-`Searcher` is about 508 KiB. What other threads read or write while it searches, `nodes` and
+`Searcher` is about 1.2 MiB. What other threads read or write while it searches, `nodes` and
 `stop` included, is one nested struct, `Searcher.shared`, on the searcher's first cache line
 (docs/THREADS.md, "Searcher layout"). Zig orders the other fields by alignment, not by use, so the
 remaining scalars the search touches at every node (`ply`, `seldepth`, `time_stop`, the `ttable`
@@ -228,7 +228,7 @@ evaluator's block, five huge pages on Linux. The Finny table is touched one 2 Ki
 
 ## Not done
 
-- **One block per search thread.** `Searcher` (508 KiB) and a `Position` (239 KiB) would fit a
+- **One block per search thread.** `Searcher` (1.2 MiB) and a `Position` (239 KiB) would fit a
   huge page of their own next to the continuation history and the evaluator storage. Today they
   come from the C allocator on 4 KiB pages. A block each would cost 2 MiB apiece, since a huge
   page is resident in full once one byte of it is written; packing both into one needs one owner
