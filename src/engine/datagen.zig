@@ -5,6 +5,7 @@ const platform = @import("../platform.zig");
 const types = @import("../chess/types.zig");
 const utils = @import("../chess/utils.zig");
 const position = @import("../chess/position.zig");
+const hce = @import("hce.zig");
 const search = @import("search.zig");
 const see = @import("see.zig");
 const tt = @import("tt.zig");
@@ -32,6 +33,8 @@ pub const Summary = struct {
     discarded_games: u64 = 0,
     seconds: f64 = 0,
     seed: u64 = 0,
+    /// 1024ths of the network's output in the recorded scores, before the fifty-move counter.
+    network_scale: i32 = hce.EVAL_SCALE,
     raw_eval: bool = false,
 };
 
@@ -673,6 +676,7 @@ pub const Datagen = struct {
         var s = self.output.totals;
         s.seed = self.seed;
         s.raw_eval = self.config.raw_eval;
+        if (s.raw_eval) s.network_scale = 1024;
         s.seconds = @as(f64, @floatFromInt(self.timer.read())) / std.time.ns_per_s;
         return s;
     }

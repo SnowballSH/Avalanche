@@ -202,7 +202,8 @@ otherwise multiplies every row number by the size of a row again for each group 
 
 A row holds at most `MAX_CORRECTIONS` (47) corrections. If a network has a row that needs more,
 `weights.compact` stays null and the updates read the `i16` rows of the file as before; the wasm
-build always does, to save the memory.
+build always does, to save the memory. The engine does not say so, `nnue-parity` and
+`scripts/install_net.sh` do.
 
 On a two-core Neoverse N1 the time per node falls by 10.3% (11.5% more nodes per second), measured on
 the same nodes: 181 positions from fast games to depth 12, both binaries at once, one per core, and
@@ -941,6 +942,25 @@ whenever one of the builders gains a wdl-adjust, datapoint-weight, win-rate-mode
 option, and whenever the bullet revision changes; the three lower-level bullet crates in
 `training/Cargo.toml` stay on the revision of `bullet` itself.
 
+### From a checkpoint to the default network
+
+The trainer writes the file the engine reads, and nothing in it depends on how the engine speeds up the
+inference: the compact rows and the prepared head are made from it when a network is installed. The steps
+from a multi-layer checkpoint to a release:
+
+1. `Avalanche nnue-parity <checkpoint>/quantised.bin` ("Parity"). Its line `compact feature rows` has to
+   say `yes`. With more than 47 weights outside an `i8` in one row the engine falls back to the 16-bit rows
+   ("Accumulator updates"): the same evaluations, about 11% more time per node. Then raise
+   `MAX_CORRECTIONS` in `src/engine/nnue/compact_rows.zig` by 16, which is one more cache line a row. Training
+   needs no tighter clip for it.
+2. `Avalanche nnue-reorder <checkpoint>/quantised.bin <positions> <out>` ("Neuron order"), with some thousand
+   positions of the engine's games. Same evaluations, about 2% less time per node. To install the result, put
+   it into a directory of its own as `quantised.bin`: the directory's name becomes the name of the network.
+3. `Avalanche netscale` (docs/DATAGEN.md) against the network it replaces. The margins of the search are fixed
+   numbers of centipawns, so an SPRT of a network with another scale needs the `EvalScale` it prints.
+4. `scripts/install_net.sh <directory>` makes it the default and refreshes the bench count.
+5. If the network stays, refit the win-rate model (docs/UCI.md, "Win-rate model").
+
 ### Fine-tuning from a shipped net
 
 `TRAIN_INIT_NET=<path to .nnue>` starts a single-layer run from the weights of a quantised net file
@@ -1166,7 +1186,7 @@ rounding of the weights, now at 116 levels for L1.
 
 `nnue-parity` prints a net's L1 shift and the largest stored weight of each layer against its
 limit, and the trainer prints the largest float weight of each section, and the shift, at every
-save. If a fully trained net still shows a large last row with `l1w` near 127 levels, the next
+save. It also says whether the feature weights fit the compact rows. If a fully trained net still shows a large last row with `l1w` near 127 levels, the next
 step is quantisation-aware training of L1, not more bits.
 
 Then build the engine from that file (`zig build --release=fast -Dnet=...`) and run

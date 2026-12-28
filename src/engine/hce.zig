@@ -335,7 +335,7 @@ pub inline fn distance_eval(pos: *position.Position, comptime white_winning: boo
 pub const EvalMode = enum { scaled, raw };
 
 /// 1024ths of the network's output that the search sees. See docs/SEARCH.md, "Evaluation scale".
-const EVAL_SCALE: i32 = 860;
+pub const EVAL_SCALE: i32 = 860;
 
 const FIFTY_SCALE: i32 = 5;
 

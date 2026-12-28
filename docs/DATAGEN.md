@@ -92,12 +92,13 @@ ended with status 1 or 2. The output file is created exclusively and is never ov
 On success the only stdout output is one JSON line:
 
 ```json
-{"positions":2154,"games":19,"white_wins":8,"draws":5,"black_wins":6,"discarded_games":2,"seconds":1.44,"seed":1,"raw_eval":false}
+{"positions":2154,"games":19,"white_wins":8,"draws":5,"black_wins":6,"discarded_games":2,"seconds":1.44,"seed":1,"network_scale":860,"raw_eval":false}
 ```
 
 The banner and per-thread progress go to stderr. `positions` counts `(move, score)` pairs, i.e. positions before
 training filters. `games` counts written games and `discarded_games` the ones that were played but left nothing in
-the file. `raw_eval` is always present and repeats the `raweval` option.
+the file. `raw_eval` is always present and repeats the `raweval` option. `network_scale` is the scale of the recorded
+scores in 1024ths of the network's output, 1024 with `raweval=true` (see [Raw evaluation](#raw-evaluation)).
 
 ## Openings
 
@@ -140,8 +141,9 @@ without `raweval=true` therefore label the same position differently and must no
 by the `raw_eval` field of the summary line and the `Eval:` banner line.
 
 Up to version 5.0.0 the scale was `(700 + phase_material / 32 - 5 * fifty) / 1024`. Scaled datasets of those
-versions label the same position up to 6% higher at the start of a game and up to 19% lower without pieces, and
-nothing in the files or the summary line tells the two apart. Raw datasets are not affected.
+versions label the same position up to 6% higher at the start of a game and up to 19% lower without pieces. The files
+do not tell the two apart; the summary line does, because it had no `network_scale` then. Raw datasets are not
+affected.
 
 The search itself is not retuned, so raw-eval searches behave a little differently. Pruning margins and the
 correction-history limits are fixed centipawn amounts and are therefore relatively tighter against the larger raw

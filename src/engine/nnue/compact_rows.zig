@@ -52,6 +52,19 @@ comptime {
     std.debug.assert(@sizeOf(CompactRow) == HIDDEN_SIZE + 4 * (MAX_CORRECTIONS + 1));
 }
 
+/// The number of weights outside an i8 in the row that has most of them. Above `MAX_CORRECTIONS` a network has no compact form.
+pub fn most_corrections(wide: []const i16) usize {
+    std.debug.assert(wide.len % HIDDEN_SIZE == 0);
+    var most: usize = 0;
+    var rows = std.mem.window(i16, wide, HIDDEN_SIZE, HIDDEN_SIZE);
+    while (rows.next()) |row| {
+        var needed: usize = 0;
+        for (row) |weight| needed += @intFromBool(std.math.cast(i8, weight) == null);
+        most = @max(most, needed);
+    }
+    return most;
+}
+
 /// False if some row cannot be represented; `rows` is then unusable.
 pub fn encode_all(rows: []CompactRow, wide: []const i16) bool {
     std.debug.assert(wide.len == rows.len * HIDDEN_SIZE);
@@ -98,4 +111,15 @@ test "compact rows: a row with too many wide weights is refused" {
     for (wide[0 .. MAX_CORRECTIONS + 1]) |*weight| weight.* = 128;
     var row: CompactRow = undefined;
     try std.testing.expect(!row.encode(&wide));
+}
+
+test "compact rows: the largest number of corrections decides whether a network has a compact form" {
+    var wide: [2 * HIDDEN_SIZE]i16 = @splat(-128);
+    try std.testing.expectEqual(0, most_corrections(&wide));
+    for ([_]usize{ MAX_CORRECTIONS, MAX_CORRECTIONS + 1 }) |outliers| {
+        @memset(wide[HIDDEN_SIZE..][0..outliers], 128);
+        try std.testing.expectEqual(outliers, most_corrections(&wide));
+        var rows: [2]CompactRow = undefined;
+        try std.testing.expectEqual(outliers <= MAX_CORRECTIONS, encode_all(&rows, &wide));
+    }
 }

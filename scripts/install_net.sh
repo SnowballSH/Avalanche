@@ -35,3 +35,7 @@ grep -q -x -F -- "$DEFAULT_NET_LINE" "$ROOT/build.zig" || fail "build.zig has no
 echo "==> $NET is the default network"
 
 "$ROOT/scripts/update_bench.sh"
+
+if PARITY="$("$ROOT/zig-out/bin/Avalanche" nnue-parity "$ROOT/$NET")"; then
+    echo "==> $(grep -oE 'compact feature rows.*' <<<"$PARITY")"
+fi

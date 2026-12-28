@@ -8,6 +8,7 @@ const weights = @import("../weights.zig");
 const hce = @import("../hce.zig");
 const bench = @import("../bench.zig");
 const arch = @import("arch.zig");
+const compact_rows = @import("compact_rows.zig");
 const head_multi = @import("head_multi.zig");
 const neuron_order = @import("neuron_order.zig");
 
@@ -312,6 +313,12 @@ fn report_parity(path: []const u8, net: *const Net, measured: *const Measurement
         head_multi.WEIGHT_LIMIT,
         max_abs(std.mem.bytesAsSlice(i32, std.mem.asBytes(&net.head.l3_weights))),
         head_multi.WEIGHT_LIMIT,
+    });
+    const corrections = compact_rows.most_corrections(&net.layer_1);
+    try out.print("  compact feature rows:                 {s}, {d}/{d} corrections in the fullest row\n", .{
+        if (corrections <= compact_rows.MAX_CORRECTIONS) "yes" else "NO, accumulator updates are slower",
+        corrections,
+        compact_rows.MAX_CORRECTIONS,
     });
     if (measured.trainer_evaluations.count > 0) {
         try out.print("  integer vs trainer evaluations:       max {d:.3} cp, mean {d:.3} cp ({d} positions)\n", .{ measured.trainer_evaluations.max, measured.trainer_evaluations.mean(), measured.trainer_evaluations.count });
