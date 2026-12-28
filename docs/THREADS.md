@@ -4,6 +4,15 @@ Avalanche uses Lazy SMP: the main search thread and `Threads - 1` helpers
 search the same root with a shared transposition table. Odd-numbered helpers
 search one ply deeper to diversify the trees.
 
+Odd-numbered helpers also reduced late moves one ply less than the main thread
+until that was removed. With two threads on a two-core Neoverse N1 the search
+then took 9.3% less time to depth 14 (95% interval 2.9% to 15.2%, 182 positions,
+the variant was chosen on half of them). 400 games with two threads each at
+0.5+0.005 s gave +10 Elo (-10 to +30), which does not settle it. Both were
+measured on 836d0d8. On 6ed1c93 the gain in time was smaller: 4.0% less to depth
+15 (-10.8% to +3.3%, 260 positions), and 3.1% in a second run over the same
+positions. More than two threads have not been measured.
+
 ## Persistent thread pool (`src/engine/thread_pool.zig`)
 
 Helpers are created once, when `Threads` is set, and then wait for jobs. Each
