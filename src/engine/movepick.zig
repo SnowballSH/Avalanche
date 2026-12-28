@@ -208,6 +208,7 @@ const SearchContext = struct {
     killers: [2]types.Move,
     counter_move: types.Move,
     history: *const search.QuietHistory,
+    pawn_history: *const search.PawnHistory,
     continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable,
     continuation_weights: [search.CONTINUATION_PLIES_AGO.len]i32,
 
@@ -230,6 +231,7 @@ const SearchContext = struct {
             .killers = searcher.killer[ply],
             .counter_move = if (ply >= 1) searcher.counter_moves[@backingInt(pos.turn)][last.from][last.to] else types.Move.empty(),
             .history = &searcher.history[@backingInt(pos.turn)],
+            .pawn_history = searcher.pawn_history_of(pos),
             .continuations = continuations,
             .continuation_weights = .{ parameters.ContHistWeight1, parameters.ContHistWeight2, parameters.ContHistWeight4 },
         };
@@ -276,6 +278,7 @@ const SearchContext = struct {
 
         var quiet_score = bonus + SORT_QUIET + search.quiet_history_entry(self.history, pos.threatened, move).*;
         const piece = pos.mailbox[move.from].pure_index();
+        quiet_score += self.pawn_history[piece][move.to];
         for (self.continuations, self.continuation_weights) |continuation, weight| {
             const table = continuation orelse continue;
             quiet_score += @divTrunc(@as(i32, table[piece][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
@@ -317,7 +320,7 @@ const SearchContext = struct {
         for (CONTINUATION_WEIGHT_NAMES) |weight_name| {
             greatest_continuation += @divTrunc(-std.math.minInt(ContinuationEntry) * greatest_setting(weight_name), CONT_HIST_WEIGHT_SCALE);
         }
-        const greatest_quiet = SORT_QUIET + greatest_history + greatest_continuation;
+        const greatest_quiet = SORT_QUIET + 2 * greatest_history + greatest_continuation;
         const greatest_before_bonus = @max(SORT_WINNING_CAPTURE + greatest_capture, SORT_KILLER_1, SORT_KILLER_2, SORT_COUNTER_MOVE, greatest_quiet);
         if (least_bonus + SORT_HASH <= greatest_bonus + greatest_before_bonus) {
             @compileError("a move can score as high as the hash move, which the picker returns first without comparing scores");

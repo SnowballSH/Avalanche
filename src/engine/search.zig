@@ -345,6 +345,11 @@ fn zero_or_halve(comptime Entry: type, table: anytype, comptime zero: bool) void
 /// Indexed by whether the opponent attacks the origin square, the origin, whether it attacks the target square, and the target.
 pub const QuietHistory = [2][64][2][64]i16;
 
+const PAWN_HISTORY_SIZE = 512;
+
+/// Of one pawn structure, indexed by the piece that moves and its target.
+pub const PawnHistory = [12][64]i16;
+
 pub inline fn quiet_history_entry(history: anytype, threatened: types.Bitboard, move: types.Move) @TypeOf(&history[0][0][0][0]) {
     const from_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.from)));
     const to_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.to)));
@@ -394,6 +399,7 @@ pub const Searcher = struct {
 
     killer: [MAX_PLY + 1][2]types.Move = undefined,
     history: [2]QuietHistory = undefined,
+    pawn_history: [PAWN_HISTORY_SIZE]PawnHistory = undefined,
 
     counter_moves: [2][64][64]types.Move = undefined,
     continuation: *align(platform.large_memory.ALIGNMENT) ContinuationHistory,
@@ -504,6 +510,10 @@ pub const Searcher = struct {
         return self.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
     }
 
+    pub inline fn pawn_history_of(self: *Searcher, pos: *const position.Position) *PawnHistory {
+        return &self.pawn_history[pos.pawn_hash % PAWN_HISTORY_SIZE];
+    }
+
     inline fn quiet_history(self: *Searcher, color: types.Color, threatened: types.Bitboard, move: types.Move) *i16 {
         return quiet_history_entry(&self.history[@backingInt(color)], threatened, move);
     }
@@ -595,6 +605,7 @@ pub const Searcher = struct {
         @memset(&self.cutoff_count, 0);
 
         zero_or_halve(i16, &self.history, total_reset);
+        zero_or_halve(i16, &self.pawn_history, total_reset);
         zero_or_halve(i16, self.continuation, total_reset);
         zero_or_halve(i16, &self.capture_history, total_reset);
         if (total_reset) {
@@ -1910,8 +1921,10 @@ pub const Searcher = struct {
 
             const b = best_move.to_u16();
             const max_history: i32 = parameters.HistoryGravityMax;
+            const pawn_history = self.pawn_history_of(pos);
             for (quiet_moves.items()) |m| {
                 const is_best = m.to_u16() == b;
+                add_with_gravity(&pawn_history[pos.mailbox[m.from].pure_index()][m.to], if (is_best) adj else -adj);
                 const history = self.quiet_history(color, threatened, m);
                 const hist = @as(i32, history.*) * adj;
                 history.* += @intCast((if (is_best) adj else -adj) - @divTrunc(hist, max_history));

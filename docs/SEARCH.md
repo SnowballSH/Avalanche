@@ -402,6 +402,10 @@
 - A node where no move reaches alpha raises the histories of the quiet move that
   led to it, the main one and the continuations, by half the bonus the node's own
   best move would have had. Until now a move learned from a refutation only.
+- Quiet moves have one more history, by the pawn structure (512 slots by the pawn
+  key), the piece and its target: where a piece belongs depends on the pawns. It
+  counts in the move order like the main history and learns with it, and is not
+  part of the reductions.
 
 ## Move picking
 
