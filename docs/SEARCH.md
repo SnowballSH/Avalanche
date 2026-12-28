@@ -143,8 +143,9 @@
 - The time planned for a move is multiplied by two factors after every iteration:
   one falls by `TmStabilityMultiplier` percent for each iteration in a row that
   kept the best move, the other rises with the share of the nodes that went into
-  other moves, up to `NodeTmMax` percent. `TmHardFactor` / 1024 of the clock (and
-  two increments) is the most a move can take.
+  other moves, up to `NodeTmMax` percent. Without `movestogo`,
+  `TmHardFactor` / 1024 of the clock (and two increments) is the most a move can
+  take.
 - All three are set so that easy moves get less and hard moves more than before:
   5 for 3, 260 for 200, 95 for 64. The three together gave +20.5 Elo (standard
   error 5.1) in 1,232 games against the old values, after every one of them had
@@ -290,8 +291,9 @@
   bonus and gravity rule of the main history. An earlier null move has no
   entry.
 - A node that follows a null move or is a singular verification
-  (`is_null_or_singular`) neither reads nor updates the table, and does not set
-  a counter move.
+  (`is_null_or_singular`) neither reads nor updates the table for its own moves,
+  and does not set a counter move. Its children still credit them there when
+  they find no good answer ("Small rules played as a sum").
 
 ## Pruning eval
 
@@ -390,9 +392,11 @@
   ideas, which flatters them. Together with the ply limit of the singular
   extensions they gave +8.0 (95% interval 0.0 to +15.9) in 2,400 games at 20,000
   nodes a move against the engine without the six.
+  At 100,000 nodes a move the five below gave +4.6 (-11.8 to +21.1) in 300 games.
 - Reverse futility pruning leaves out a node that the table knows as a PV node.
   The mark (`was_pv`) is kept when the main search stores the position again from
-  another node type; the stores of ProbCut and quiescence search clear it.
+  another node type; the stores of ProbCut, quiescence search and tablebase
+  results clear it.
 - Late moves are reduced one ply less where the correction histories move the
   evaluation by more than `LMRCorrectionMargin`: the network is known to be wrong
   about positions like this one.
@@ -405,8 +409,8 @@
   only through the evaluation swing.
 - Quiet moves have one more history, by the pawn structure (512 slots by the pawn
   key), the piece and its target: where a piece belongs depends on the pawns. It
-  counts in the move order like the main history and learns with it, and is not
-  part of the reductions.
+  counts in the move order like the main history. It learns from beta cutoffs
+  only, and is not part of the reductions.
 
 ## Move picking
 
@@ -434,8 +438,8 @@ counts do not move.
     exchange passes SEE at `-MovepickSEEMargin`; an en passant capture always
     gets the 1,000,000 and is never put through SEE;
   - the killers 900,000 and 800,000, the counter move 600,000;
-  - any other quiet move its history plus the weighted continuation
-    histories.
+  - any other quiet move its history, the one by pawn structure, and the
+    weighted continuation histories.
 
   A queen promotion adds 1,000,000 and a knight promotion 650,000 to
   whichever of these applies. Quiet scores and the capture history term are

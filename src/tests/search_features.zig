@@ -601,3 +601,23 @@ test "unanswered move: a quiet move gains the main and the continuation history,
     try expectEqual(@as(i16, 100), main.*);
     try expectEqual(@as(i16, 100), continuation.*);
 }
+
+fn history_of_a_move_answered_by_a_draw(depth: usize, alpha: i32) !i16 {
+    var f = try support.SearchFixture.init("1r4k1/5ppp/8/8/8/7P/4QPP1/6K1 w - - 0 1");
+    defer f.deinit();
+    const s = f.searcher;
+    s.reset_heuristics(true);
+    try play_below_the_root(&f, &.{ "g1h1", "b8a8", "h1g1" });
+    s.eval_history[0] = -hce.MateScore;
+    s.threatened_history[0] = 0;
+
+    _ = negamax_below_the_root(&f, .PV, depth, alpha, 5000);
+    return search.quiet_history_entry(&s.move_histories.main[0], 0, s.move_history[0]).*;
+}
+
+test "unanswered move: a repetition above alpha is an answer, also where the move that repeats is pruned" {
+    for (2..9) |depth| {
+        try expectEqual(@as(i16, 0), try history_of_a_move_answered_by_a_draw(depth, -100));
+        try expect(try history_of_a_move_answered_by_a_draw(depth, 100) > 0);
+    }
+}

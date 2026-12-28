@@ -155,7 +155,7 @@ with 8, 32 and 64 threads before and at 11.5M, 47.1M and 77.6M after (1.45,
 
 ### Searcher layout
 
-`Searcher` is 520 KB of per-ply stacks and history tables, and Zig is free to
+`Searcher` is 444 KiB of per-ply stacks and history tables, and Zig is free to
 order its fields: today by alignment and, within one alignment, in an order
 that changes whenever a field is added or removed. `CrossThreadState` is a
 nested struct, so its five fields stay together whatever the compiler does
@@ -167,7 +167,7 @@ uses.
 
 Everything else a node touches belongs to the owner alone and is placed by the
 compiler: the scalars `ply`, `seldepth`, `nmp_min_ply` and `time_stop`, the
-read-mostly `ttable`, `continuation`, `root_board`, `thread_id` and
+read-mostly `ttable`, `move_histories`, `root_board`, `thread_id` and
 `root_history_len`, `hash_history`, and the per-ply arrays (`pv_size`,
 `exclude_move`, `eval_history`, `raw_eval_history`, `move_history`,
 `moved_piece_history`, `killer`, `pv`). Pulling the scalars to the front by
@@ -238,7 +238,8 @@ stored with release order, so that whoever reads it also sees the lock taken
 before it: the atomic OR has acquire order only, and without the release AArch64
 may show the new first word next to the old, unlocked second one. An entry
 also records whether its node was on the principal variation (`was_pv`);
-the search writes that bit and does not read it.
+reverse futility pruning reads that bit (docs/SEARCH.md, "Small rules played
+as a sum").
 
 A lockless variant was built and measured: the first word is stored XORed
 with a 64-bit mix of the second (`(w1 * K) ^ ((w1 * K) >> 64)`), so that words

@@ -1951,13 +1951,13 @@ pub const Searcher = struct {
             }
         }
 
-        if (best_score <= initial_alpha and self.ply >= 1 and self.exclude_move[self.ply].to_u16() == 0) {
-            self.credit_unanswered_move(opp_color, @divTrunc(adj, 2));
-        }
-
         // The repetition is there also if the move that repeats was pruned.
         if (alpha_to_beat > initial_alpha) best_score = @max(best_score, alpha_to_beat);
         best_score = std.math.clamp(best_score, tb_min, tb_max);
+
+        if (best_score <= initial_alpha and self.ply >= 1 and self.exclude_move[self.ply].to_u16() == 0) {
+            self.credit_unanswered_move(opp_color, @divTrunc(adj, 2));
+        }
 
         if (self.exclude_move[self.ply].to_u16() == 0 and !(is_root and self.root_excluded_count > 0)) {
             if (!in_check and
