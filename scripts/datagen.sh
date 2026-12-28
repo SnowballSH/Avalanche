@@ -37,7 +37,7 @@ keep_settings() {
         settings+="$line"$'\n'
         if [[ "$line" =~ ^Output:\ +(.+)$ ]]; then
             settings_file="${BASH_REMATCH[1]}.txt"
-            [ -e "$settings_file" ] || printf '%s' "$settings" > "$settings_file"
+            printf '%s' "$settings" > "$settings_file"
         fi
     done
 }
