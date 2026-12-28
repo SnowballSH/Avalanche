@@ -1481,9 +1481,6 @@ pub const Searcher = struct {
             self.credit_eval_swing(opp_color, static_eval);
         }
 
-        const last_move = if (self.ply > 0) self.move_history[self.ply - 1] else types.Move.empty();
-        const last_last_last_move = if (self.ply > 2) self.move_history[self.ply - 3] else types.Move.empty();
-
         const entry_is_shallow = !tthit or @as(usize, entry.?.depth) + parameters.IIRTTDepthMargin < depth;
         if (depth >= parameters.IIRDepth and !in_check and entry_is_shallow and self.exclude_move[self.ply].to_u16() == 0 and (on_pv or cutnode)) {
             depth -= 1;
@@ -1760,10 +1757,6 @@ pub const Searcher = struct {
                     extension = -parameters.SEFailHighReduction;
                 } else if (cutnode) {
                     extension = -parameters.SECutnodeReduction;
-                }
-            } else if (on_pv and !is_root and self.ply < depth * 2) {
-                if (is_capture and ((last_move.is_capture() and move.to == last_move.to) or (last_last_last_move.is_capture() and move.to == last_last_last_move.to))) {
-                    extension = 1;
                 }
             }
 

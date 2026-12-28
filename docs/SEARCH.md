@@ -229,7 +229,7 @@
   - The hash move is a capture and the move is quiet. The best move known wins
     material, and a quiet move seldom does better.
 
-## Checks are not extended
+## Checks and recaptures are not extended
 
 - Every node in check used to be searched one ply deeper. `bench` searches
   30% fewer nodes without that. Checks are still not judged too early:
@@ -240,6 +240,11 @@
   the settings of `RFPImprovingDeduction`, `EvalSwingOffset` and
   `EvalSwingMultiplier` from the same round: 2,400 games against the version
   before, +17.0 Elo (95% interval +9.4 to +24.5).
+- A capture in a PV node that took back on the square of the last or the last
+  but two moves was searched one ply deeper, as long as the ply was below twice
+  the depth left. Without that rule: +1.1 Elo (standard error 2.6) in 5,022
+  games at 20,000 nodes a move and +3.5 (4.2) in 1,510 games at 100,000. It did
+  not earn its place; the gain is not certain.
 
 ## Depth in hindsight
 
