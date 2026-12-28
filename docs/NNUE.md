@@ -10,7 +10,7 @@ time.
 
 `-Dhead` defaults to `auto`: the head of the `-Dnet` file, recognised by its header. So
 `zig build -Dnet=multi.nnue` and `make EVALFILE=multi.nnue` build a multi-layer engine with no other
-flag, and the default build (`nets/dianguang-5.nnue`) is multi-layer. An explicit `-Dhead` that
+flag, and the default build (`nets/dianguang-5-reordered.nnue`) is multi-layer. An explicit `-Dhead` that
 contradicts the file is a compile error.
 
 `setoption name EvalFile` loads a network of the build's architecture and refuses anything else,
@@ -696,6 +696,9 @@ position still has the same evaluation. On 17,622 positions of the engine's own 
 Dianguang-5 from 83.3 to 68.6 non-zero blocks; fitted on 14,097 of them, 83.0 to 68.5 on the others.
 On a Neoverse N1 the time per node falls by 1.9% (`bench` searches the same tree). Every net gains
 from it once, after training.
+
+`nets/dianguang-5-reordered.nnue` is Dianguang-5 in that order, fitted on all of those positions, and
+the default network.
 
 ### Accumulator kernels
 

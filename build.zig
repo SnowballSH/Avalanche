@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const DEFAULT_NET = "nets/dianguang-5.nnue";
+const DEFAULT_NET = "nets/dianguang-5-reordered.nnue";
 
 fn build_timestamp(b: *std.Build) []const u8 {
     const now: std.time.epoch.EpochSeconds = .{ .secs = @intCast(std.Io.Clock.real.now(b.graph.io).toSeconds()) };
