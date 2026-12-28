@@ -85,7 +85,7 @@ that test, and the next one starts a new process.
 | Script | Purpose |
 |--------|---------|
 | `build_release.sh` | Build, check and package the release binaries; see "Release matrix" in [docs/BUILD.md](../docs/BUILD.md) |
-| `install_net.sh` | Copy a checkpoint's `quantised.bin` into `nets/`, make it the default network, refresh `bench.nodes` and `nnue-speed.checksum`, and say whether a multi-layer network fits the compact feature rows |
+| `install_net.sh` | Copy a checkpoint's `quantised.bin` into `nets/`, make it the default network, refresh `bench.nodes` and `nnue-speed.checksum`, and say whether it fits the compact feature rows |
 
 ## Training & Data
 
