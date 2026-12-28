@@ -30,17 +30,57 @@ pub fn init_lmr() void {
     }
 }
 
-fn score_drop_factor(previous_score: i32, score: i32) f32 {
-    if (previous_score - score <= parameters.TmScoreDropThreshold) return 1.0;
-    return @as(f32, @floatFromInt(parameters.TmScoreDropMultiplier)) / 100.0;
+const IterationResult = struct {
+    /// Iterations in a row that kept the best move.
+    stability: usize,
+    /// The part of the nodes that went into the best move, null while it says too little.
+    best_move_share: ?f32,
+    previous_score: i32,
+    score: i32,
+};
+
+/// Factors on the time planned for the move.
+const TimeFactors = struct { soft_limit: f32, reserve: f32 };
+
+fn percent(value: i32) f32 {
+    return @as(f32, @floatFromInt(value)) / 100.0;
 }
 
-test "time: only a score that falls by more than the threshold earns more time" {
+fn time_factors(iteration: IterationResult) TimeFactors {
+    var factor = @max(
+        percent(parameters.TmStabilityMin),
+        percent(parameters.TmStabilityBase) - percent(parameters.TmStabilityMultiplier) * @as(f32, @floatFromInt(iteration.stability)),
+    );
+    if (iteration.best_move_share) |share| {
+        factor *= std.math.clamp(
+            (percent(parameters.NodeTmBase) - share) * percent(parameters.NodeTmMultiplier),
+            percent(parameters.NodeTmMin),
+            percent(parameters.NodeTmMax),
+        );
+    }
+    const falls = iteration.previous_score - iteration.score > parameters.TmScoreDropThreshold;
+    return .{ .soft_limit = if (falls) factor * percent(parameters.TmScoreDropMultiplier) else factor, .reserve = factor };
+}
+
+test "time: only a score that falls by more than the threshold earns more time, and only at the soft limit" {
     const threshold = parameters.TmScoreDropThreshold;
-    try std.testing.expect(score_drop_factor(50, 50 - threshold - 1) > 1.0);
-    try std.testing.expectEqual(@as(f32, 1.0), score_drop_factor(50, 50 - threshold));
-    try std.testing.expectEqual(@as(f32, 1.0), score_drop_factor(50, 50 + threshold + 1));
-    try std.testing.expectEqual(@as(f32, 1.0), score_drop_factor(-hce.MateScore, 0));
+    const steady = time_factors(.{ .stability = 3, .best_move_share = 0.5, .previous_score = 50, .score = 50 });
+    try std.testing.expectEqual(steady.reserve, steady.soft_limit);
+
+    const falling = time_factors(.{ .stability = 3, .best_move_share = 0.5, .previous_score = 50, .score = 50 - threshold - 1 });
+    try std.testing.expect(falling.soft_limit > steady.soft_limit);
+    try std.testing.expectEqual(steady.reserve, falling.reserve);
+
+    for ([_][2]i32{ .{ 50, 50 - threshold }, .{ 50, 50 + threshold + 1 }, .{ -hce.MateScore, 0 } }) |scores| {
+        const previous_score, const score = scores;
+        try std.testing.expectEqual(steady, time_factors(.{ .stability = 3, .best_move_share = 0.5, .previous_score = previous_score, .score = score }));
+    }
+}
+
+test "time: a best move that stays and takes most of the nodes gets less time" {
+    const steady = time_factors(.{ .stability = 3, .best_move_share = 0.5, .previous_score = 0, .score = 0 });
+    try std.testing.expect(time_factors(.{ .stability = 0, .best_move_share = 0.5, .previous_score = 0, .score = 0 }).reserve > steady.reserve);
+    try std.testing.expect(time_factors(.{ .stability = 3, .best_move_share = 0.9, .previous_score = 0, .score = 0 }).reserve < steady.reserve);
 }
 
 inline fn reserve_next_iteration(
@@ -868,29 +908,18 @@ pub const Searcher = struct {
                 if (score > 0 and is_mate_score and mate_distance(score) <= moves) break;
             }
 
-            var factor: f32 = @max(
-                @as(f32, @floatFromInt(parameters.TmStabilityMin)) / 100.0,
-                @as(f32, @floatFromInt(parameters.TmStabilityBase)) / 100.0 -
-                    (@as(f32, @floatFromInt(parameters.TmStabilityMultiplier)) / 100.0) * @as(f32, @floatFromInt(stability)),
-            );
-
-            if (tdepth >= parameters.NodeTmDepth and self.shared.nodes > 0) {
-                const bm_nodes = self.node_spent_table[bm.from][bm.to];
-                const frac = @as(f32, @floatFromInt(bm_nodes)) / @as(f32, @floatFromInt(self.shared.nodes));
-                const node_base = @as(f32, @floatFromInt(parameters.NodeTmBase)) / 100.0;
-                const node_mult = @as(f32, @floatFromInt(parameters.NodeTmMultiplier)) / 100.0;
-                const node_scale = std.math.clamp(
-                    (node_base - frac) * node_mult,
-                    @as(f32, @floatFromInt(parameters.NodeTmMin)) / 100.0,
-                    @as(f32, @floatFromInt(parameters.NodeTmMax)) / 100.0,
-                );
-                factor *= node_scale;
-            }
+            const share_is_known = tdepth >= parameters.NodeTmDepth and self.shared.nodes > 0;
+            const factors = time_factors(.{
+                .stability = stability,
+                .best_move_share = if (share_is_known) @as(f32, @floatFromInt(self.node_spent_table[bm.from][bm.to])) / @as(f32, @floatFromInt(self.shared.nodes)) else null,
+                .previous_score = prev_score,
+                .score = score,
+            });
 
             const elapsed_ms = self.timer.read() / std.time.ns_per_ms;
             const iteration_cost = @max(@as(u64, 1), elapsed_ms -| previous_iteration_end_ms);
             const iteration_nodes = @max(@as(u64, 1), self.shared.nodes -| previous_iteration_nodes);
-            const normal_stop = self.stop_requested() or self.soft_limit_reached(factor * score_drop_factor(prev_score, score));
+            const normal_stop = self.stop_requested() or self.soft_limit_reached(factors.soft_limit);
             const score_delta: i32 = @intCast(@abs(score - prev_score));
             const reserve_stop = !normal_stop and self.uses_clock() and self.ideal_time < self.max_millis and
                 reserve_next_iteration(
@@ -899,7 +928,7 @@ pub const Searcher = struct {
                     tdepth,
                     stability,
                     score_delta,
-                    factor,
+                    factors.reserve,
                     iteration_cost,
                     previous_iteration_cost,
                     iteration_nodes,

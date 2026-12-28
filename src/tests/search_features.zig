@@ -98,17 +98,24 @@ fn count_moves_taken_from_cut_off_iteration(f: *support.SearchFixture, depth: u8
     return taken;
 }
 
+fn a_cut_off_iteration_changes_the_move(fen: []const u8, first_depth: u8, last_depth: u8) !bool {
+    var f = try support.SearchFixture.init(fen);
+    defer f.deinit();
+    var before = iterate(&f, first_depth - 1);
+    for (first_depth..last_depth + 1) |depth| {
+        const after = iterate(&f, @intCast(depth));
+        if (after.best_move != before.best_move and
+            try count_moves_taken_from_cut_off_iteration(&f, @intCast(depth), before, after) > 0) return true;
+        before = after;
+    }
+    return false;
+}
+
 test "search: a better move found by an iteration that is cut off is played" {
+    // A small tree that shows the case. The others are searched only where a change of the search or the network has taken it away.
+    if (try a_cut_off_iteration_changes_the_move(bench.FENS[6], 8, 8)) return;
     for (bench.FENS) |fen| {
-        var f = try support.SearchFixture.init(fen);
-        defer f.deinit();
-        var before = iterate(&f, 9);
-        for (10..14) |depth| {
-            const after = iterate(&f, @intCast(depth));
-            if (after.best_move != before.best_move and
-                try count_moves_taken_from_cut_off_iteration(&f, @intCast(depth), before, after) > 0) return;
-            before = after;
-        }
+        if (try a_cut_off_iteration_changes_the_move(fen, 10, 13)) return;
     }
     return error.NoMoveTakenFromACutOffIteration;
 }
@@ -498,7 +505,7 @@ test "search: no move better than a repetition that is offered leaves an upper b
 
 const SCORE_OF_THE_HASH_MOVE = 60;
 
-fn nodes_with_a_singular_hash_move(ply: u32, depth: usize) !u64 {
+fn nodes_with_a_singular_hash_move(ply: u32, depth: usize, iteration_depth: usize) !u64 {
     var f = try support.SearchFixture.init("2kr3r/ppp1qppp/2n1bn2/3p4/3P4/2N1PN2/PP3PPP/R2QKB1R w KQ - 0 10");
     defer f.deinit();
     const s = f.searcher;
@@ -508,7 +515,7 @@ fn nodes_with_a_singular_hash_move(ply: u32, depth: usize) !u64 {
     entry.flag = .Lower;
     entry.score = SCORE_OF_THE_HASH_MOVE;
     s.ttable.set(f.pos.hash, entry);
-    s.iteration_depth = 30;
+    s.iteration_depth = iteration_depth;
     s.time_stop = false;
     s.ply = ply;
     const before = s.total_nodes();
@@ -518,7 +525,13 @@ fn nodes_with_a_singular_hash_move(ply: u32, depth: usize) !u64 {
 
 test "search: whether a hash move is tested for being singular does not depend on the depth left at its ply" {
     const depth: usize = @intCast(parameters.SEDepth);
-    try expectEqual(try nodes_with_a_singular_hash_move(4, depth), try nodes_with_a_singular_hash_move(2 * @as(u32, @intCast(depth)), depth));
+    const early = 4;
+    const late: u32 = @intCast(2 * depth);
+    const tested = try nodes_with_a_singular_hash_move(early, depth, 30);
+    try expectEqual(tested, try nodes_with_a_singular_hash_move(late, depth, 30));
+
+    const too_short_for_a_test = early / 2;
+    try expect(tested != try nodes_with_a_singular_hash_move(early, depth, too_short_for_a_test));
 }
 
 const MATED_MOVES_COME_FIRST = 15000;

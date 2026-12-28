@@ -146,6 +146,8 @@
   other moves, up to `NodeTmMax` percent. Without `movestogo`,
   `TmHardFactor` / 1024 of the clock (and two increments) is the most a move can
   take.
+- The planned time and a soft node limit stop no search before its second
+  iteration. Up to 5.0.0 that held only for the first search of a process.
 - All three are set so that easy moves get less and hard moves more than before:
   5 for 3, 260 for 200, 95 for 64. The three together gave +20.5 Elo (standard
   error 5.1) in 1,232 games against the old values, after every one of them had
@@ -170,8 +172,8 @@
   looking for another pays. Until now the same rule applied to a rising score
   and a falling one earned nothing.
 - The test that stops when the next iteration would not finish
-  (`reserve_next_iteration`) is given the time factor without this multiplier: it
-  stops earlier for a larger factor.
+  (`reserve_next_iteration`) is given the time factor without this multiplier
+  (`time_factors`): it stops earlier for a larger factor.
 - The two values are those tuned for the old direction. The higher of two
   multipliers, 135 against 100, made no difference in 4,004 games on a clock that
   counts nodes (+0.4 Elo, standard error 2.9).
@@ -419,13 +421,13 @@
   evaluation by more than `LMRCorrectionMargin`: the network is known to be wrong
   about positions like this one.
 - Once a move has raised alpha in a PV node below the root, the moves after it are
-  searched one ply shallower (depths 3 to 11). They have a good move to beat now,
+  searched one ply shallower (`settled` in `negamax`, depths 3 to 11). They have a good move to beat now,
   and most of them do not. If one does, the node is still stored with its full
   depth, 6% of the exact entries of PV nodes in `bench`. Storing one ply less
   there is untested.
 - A node where no move reaches alpha raises the histories of the quiet move that
   led to it, the main one and the continuations, by half the bonus the node's own
-  best move would have had. Without this rule a move learns from what follows it
+  best move would have had (`credit_unanswered_move`). Without this rule a move learns from what follows it
   only through the evaluation swing.
 - Quiet moves have one more history, by the pawn structure (512 slots by the pawn
   key), the piece and its target: where a piece belongs depends on the pawns. It
