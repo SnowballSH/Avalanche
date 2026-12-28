@@ -207,6 +207,19 @@
 - 60 positions take 5.5% more nodes to depth 18 (95% interval -7% to +20%).
 - Not measured in games: at the 20,000 nodes a move of the experiment the two
   rules are the same, so this needs a match at a long time control.
+- A line that has reached the depth of the iteration gets one ply at most
+  (`singular_extension`). Two or three plies make the remaining depth grow, and
+  some endings blew up that way: White with Kf8, Bg4 and h4 against Kh7, a draw,
+  took 8.0 million nodes to depth 14, and 0.3 million with this limit. On 200
+  endings of four to six men, depth 14, one thread:
+
+  | Against 5.0.0 | Nodes on average | More than 4 times | Nodes in all |
+  |---|---|---|---|
+  | without the limit | 0.35 times | 5 endings | 34.0 million |
+  | with the limit | 0.32 times | none | 15.7 million |
+
+  Typical positions are not affected: +1.3% nodes to depth 13 (95% interval
+  -3.3% to +6.1%) and -1.0% to depth 16 (-7.5% to +5.8%), 100 positions each.
 
 ## Late move reductions
 

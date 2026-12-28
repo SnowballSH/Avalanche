@@ -621,3 +621,26 @@ test "unanswered move: a repetition above alpha is an answer, also where the mov
         try expect(try history_of_a_move_answered_by_a_draw(depth, 100) > 0);
     }
 }
+
+test "singular extension: two or three plies only until the line has reached the depth of the iteration" {
+    var f = try support.SearchFixture.init(types.DEFAULT_FEN);
+    defer f.deinit();
+    const s = f.searcher;
+    s.iteration_depth = 12;
+
+    const clearly = parameters.SEDoubleMargin + 1;
+    const by_far = parameters.SETripleMargin + 1;
+    const cases = [_]struct { ply: u32, shortfall: i32, is_capture: bool = false, extension: i32 }{
+        .{ .ply = 11, .shortfall = 1, .extension = 1 },
+        .{ .ply = 11, .shortfall = clearly - 1, .extension = 1 },
+        .{ .ply = 11, .shortfall = clearly, .extension = 2 },
+        .{ .ply = 11, .shortfall = by_far, .extension = 3 },
+        .{ .ply = 11, .shortfall = by_far, .is_capture = true, .extension = 2 },
+        .{ .ply = 12, .shortfall = clearly, .extension = 1 },
+        .{ .ply = 12, .shortfall = by_far, .extension = 1 },
+    };
+    for (cases) |case| {
+        s.ply = case.ply;
+        try expectEqual(case.extension, s.singular_extension(case.shortfall, case.is_capture));
+    }
+}

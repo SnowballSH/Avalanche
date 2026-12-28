@@ -554,6 +554,13 @@ pub const Searcher = struct {
         }
     }
 
+    /// By how many plies a move is extended whose alternatives all stay below the singular window by `shortfall`. More than
+    /// one ply makes the line longer than planned, so a line that has reached the depth of the iteration gets one at most.
+    pub fn singular_extension(self: *const Searcher, shortfall: i32, is_capture: bool) i32 {
+        if (self.ply >= self.iteration_depth or shortfall <= parameters.SEDoubleMargin) return 1;
+        return if (!is_capture and shortfall > parameters.SETripleMargin) 3 else 2;
+    }
+
     /// A late move was searched at reduced depth on the assumption that it is bad for its side. The static evaluation
     /// after it, compared with the one before, says whether that was right.
     pub fn depth_in_hindsight(self: *Searcher, depth: usize, static_eval: i32, in_check: bool) usize {
@@ -1744,13 +1751,7 @@ pub const Searcher = struct {
                 const singular_score = self.negamax(pos, color, mode, (depth - 1) / 2, singular_beta - 1, singular_beta, true, NodeType.NonPV, cutnode);
                 self.exclude_move[self.ply] = types.Move.empty();
                 if (singular_score < singular_beta) {
-                    extension = 1;
-                    if (singular_score < singular_beta - parameters.SEDoubleMargin) {
-                        extension = 2;
-                        if (!move.is_capture() and singular_score < singular_beta - parameters.SETripleMargin) {
-                            extension = 3;
-                        }
-                    }
+                    extension = self.singular_extension(singular_beta - singular_score, move.is_capture());
                 } else if (singular_beta >= beta) {
                     return singular_beta;
                 } else if (tt_eval >= beta) {
