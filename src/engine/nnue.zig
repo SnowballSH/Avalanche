@@ -7,6 +7,7 @@ const arch = @import("nnue/arch.zig");
 const types = @import("../chess/types.zig");
 const position = @import("../chess/position.zig");
 const zobrist = @import("../chess/zobrist.zig");
+const relations = @import("nnue/relations.zig");
 const EvalCache = @import("nnue/eval_cache.zig").EvalCache;
 
 const HALF_BUCKET_LAYOUT: [32]usize = .{
@@ -258,6 +259,7 @@ const FrameState = struct {
     add_count: u8 = 0,
     sub_count: u8 = 0,
     rebuild: [2]bool = .{ false, false },
+    relation_source: if (arch.relations != 0) ?u8 else void = if (arch.relations != 0) null else {},
     computed: [2]bool = .{ false, false },
 
     const stale: FrameState = .{ .rebuild = .{ true, true } };
@@ -286,6 +288,7 @@ const FrameStack = struct {
 pub const Storage = struct {
     stack: FrameStack,
     cache: EvalCache,
+    auxiliary: if (arch.relations != 0) relations.Cache(STACK_CAP) else void,
 };
 
 const MOVE_SHAPES = [_]struct { added: usize, removed: usize }{
@@ -566,6 +569,30 @@ pub const NNUE = struct {
 
         const own = if (turn == types.Color.White) &acc.white else &acc.black;
         const opp = if (turn == types.Color.White) &acc.black else &acc.white;
+        if (comptime arch.relations != 0) {
+            const storage = self.storage.?;
+            const frames = &storage.auxiliary.frames;
+            const slot = &self.frame_state().relation_source;
+            if (slot.* == null) {
+                // Check nodes and eval-cache hits can leave the parent unevaluated.
+                var ancestor = self.depth;
+                while (ancestor > 0) {
+                    ancestor -= 1;
+                    if (storage.stack.states[ancestor].relation_source != null) break;
+                }
+                const previous = storage.stack.states[ancestor].relation_source;
+                if (!arch.threats and previous != null and frames[previous.?].same_pawns(pos)) {
+                    // A shared ancestor survives all descendants until they are popped.
+                    slot.* = previous;
+                } else {
+                    const prev = if (previous) |idx| &frames[idx] else null;
+                    frames[self.depth].update(pos, prev, &weights.MODEL.relations);
+                    slot.* = @intCast(self.depth);
+                }
+            }
+            const sums = &frames[slot.*.?].sums;
+            return weights.head_multi.evaluate_with_relations(&weights.MODEL.head, &weights.prepared, own, opp, &sums[@backingInt(turn)], &sums[@backingInt(turn.invert())], bucket);
+        }
         return weights.evaluate(own, opp, bucket);
     }
 };

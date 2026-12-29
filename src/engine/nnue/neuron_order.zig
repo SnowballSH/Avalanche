@@ -133,6 +133,12 @@ pub fn find(activity: *const Activity, allocator: Allocator, random: std.Random,
 /// Both halves of the accumulator move together, so every product, and with it every evaluation, stays the same.
 pub fn apply(net: *const Net, order: *const Order, reordered: *Net) void {
     @memcpy(std.mem.asBytes(reordered), std.mem.asBytes(net));
+    for (&net.relations, &reordered.relations) |*from, *to| {
+        for (order, 0..) |pair, k| {
+            to[k] = from[pair];
+            to[PAIRS + k] = from[PAIRS + pair];
+        }
+    }
     for (0..weights.INPUT_SIZE + 1) |row| {
         const from: *const arch.Accumulator = if (row == weights.INPUT_SIZE) &net.layer_1_bias else net.layer_1[row * arch.HIDDEN_SIZE ..][0..arch.HIDDEN_SIZE];
         const to: *arch.Accumulator = if (row == weights.INPUT_SIZE) &reordered.layer_1_bias else reordered.layer_1[row * arch.HIDDEN_SIZE ..][0..arch.HIDDEN_SIZE];

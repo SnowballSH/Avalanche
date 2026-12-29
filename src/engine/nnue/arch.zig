@@ -6,7 +6,17 @@ const builtin = @import("builtin");
 pub const FEATURES_PER_PIECE: usize = 64;
 pub const FEATURES_PER_COLOR: usize = 6 * FEATURES_PER_PIECE;
 pub const FEATURES_PER_BUCKET: usize = 2 * FEATURES_PER_COLOR;
-pub const HIDDEN_SIZE: usize = 1024;
+const net = @embedFile("nnue");
+const multi = std.mem.startsWith(u8, net, "AVALNNUE") and net.len >= 64;
+pub const HIDDEN_SIZE: usize = if (multi and std.mem.readInt(u32, net[20..24], .little) == 768) 768 else 1024;
+pub const relations = if (multi and std.mem.readInt(u32, net[8..12], .little) == 3) std.mem.readInt(u32, net[60..64], .little) else 0;
+pub const threats = relations & 2 != 0;
+pub const pairs = relations & 1 != 0;
+pub const threat_count: usize = if (threats) 59808 else 0;
+pub const relation_count: usize = threat_count + (if (pairs) @as(usize, 4560) else 0);
+comptime {
+    if (relations > 3) @compileError("unsupported relation features");
+}
 pub const OUTPUT_SIZE: usize = 8;
 pub const QA: i32 = 255;
 pub const SCALE: i32 = 400;

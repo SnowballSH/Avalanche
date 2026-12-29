@@ -647,3 +647,19 @@ pub fn evaluate(head: *const Weights, prepared: *const Prepared, own: arch.Accum
     activate(own, opp, &activations);
     return finish(head, prepared, bucket, l1_sums(head, &activations, bucket));
 }
+
+// Add relation rows as each half is loaded, avoiding two temporary accumulators.
+pub fn evaluate_with_relations(head: *const Weights, prepared: *const Prepared, own: arch.AccumulatorPtr, opp: arch.AccumulatorPtr, own_extra: arch.AccumulatorPtr, opp_extra: arch.AccumulatorPtr, bucket: usize) i32 {
+    var activations: Activations align(64) = undefined;
+    inline for (.{ own, opp }, .{ own_extra, opp_extra }, 0..) |acc, extra, side| {
+        var i: usize = 0;
+        while (i < PAIRS) : (i += VECTOR_BYTES) {
+            const a: PairwiseI16 = acc[i..][0..VECTOR_BYTES].*;
+            const b: PairwiseI16 = acc[i + PAIRS ..][0..VECTOR_BYTES].*;
+            const da: PairwiseI16 = extra[i..][0..VECTOR_BYTES].*;
+            const db: PairwiseI16 = extra[i + PAIRS ..][0..VECTOR_BYTES].*;
+            activations[side * PAIRS + i ..][0..VECTOR_BYTES].* = pairwise_lanes(a +% da, b +% db);
+        }
+    }
+    return finish(head, prepared, bucket, l1_sums(head, &activations, bucket));
+}
