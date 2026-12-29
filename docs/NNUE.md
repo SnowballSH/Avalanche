@@ -698,7 +698,8 @@ On a Neoverse N1 the time per node falls by 1.9% (`bench` searches the same tree
 from it once, after training.
 
 `nets/dianguang-5-reordered.nnue` is Dianguang-5 in that order, fitted on all of those positions, and
-the default network.
+the default network. It replaced `nets/dianguang-5.nnue`, the order the trainer wrote, which is in the
+history up to commit 7d1f0a5.
 
 ### Accumulator kernels
 
