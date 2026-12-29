@@ -19,7 +19,7 @@ the binary is copied there and run.
 | Option | Meaning |
 |---|---|
 | `-Dtarget=`, `-Dcpu=` | Target triple and CPU. Without `-Dtarget` the build is for this machine and its exact CPU; with `-Dtarget` and no `-Dcpu` it is for the target's baseline CPU (see "CPU baselines") |
-| `-Dnet=<path>` | Network to embed (default `nets/dianguang-5.nnue`), relative to the repository root or absolute |
+| `-Dnet=<path>` | Network to embed (default `nets/dianguang-5-reordered.nnue`), relative to the repository root or absolute |
 | `-Dhead=<head>` | The layers after the feature transformer: `single`, `multi`, or `auto` (the default), which reads them off the `-Dnet` file (docs/NNUE.md) |
 | `-Dbuckets=<n>` | King input buckets of the feature transformer: 16 (the default), mirrored king buckets, as in every network under `nets/`, or 1, no king buckets. A `-Dnet` file of the other kind is a compile error |
 | `-Dversion=<x.y.z>` | Version reported by `uci`. Without it a build reports its build time, which is why the configuration is never cached (`b.graph.poisonCache()`) |
