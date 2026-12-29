@@ -451,6 +451,19 @@ pub const Position = struct {
         self.mailbox[from.index()] = types.Piece.NO_PIECE;
     }
 
+    /// The squares from which a piece of each type would attack the king of the side that is not `mover`, indexed by piece type.
+    pub const CheckSquares = [6]types.Bitboard;
+
+    pub inline fn check_squares(self: *const Position, comptime mover: types.Color) CheckSquares {
+        const opponent = comptime mover.invert();
+        const occupied = self.all_pieces(types.Color.White) | self.all_pieces(types.Color.Black);
+        const king: types.Square = @fromBackingInt(@intCast(@ctz(self.piece_bitboards[types.Piece.new_comptime(opponent, types.PieceType.King).index()])));
+        const diagonal = tables.get_attacks(types.PieceType.Bishop, king, occupied);
+        const orthogonal = tables.get_attacks(types.PieceType.Rook, king, occupied);
+        const knight = tables.get_attacks(types.PieceType.Knight, king, occupied);
+        return .{ tables.get_pawn_attacks(opponent, king), knight, diagonal, orthogonal, diagonal | orthogonal, 0 };
+    }
+
     pub inline fn diagonal_sliders(self: *const Position, comptime color: types.Color) types.Bitboard {
         return if (color == types.Color.White)
             self.piece_bitboards[types.Piece.WHITE_BISHOP.index()] | self.piece_bitboards[types.Piece.WHITE_QUEEN.index()]

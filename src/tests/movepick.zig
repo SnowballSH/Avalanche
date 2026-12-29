@@ -1,6 +1,7 @@
 const std = @import("std");
 const types = @import("../chess/types.zig");
 const movepick = @import("../engine/movepick.zig");
+const position = @import("../chess/position.zig");
 const search = @import("../engine/search.zig");
 const support = @import("support.zig");
 
@@ -226,15 +227,32 @@ fn expect_same_order(comptime Picker: type, random: std.Random, script: *Script,
     }
 }
 
+const RandomBoard = struct {
+    check_squares: position.Position.CheckSquares,
+    mailbox: [types.N_SQUARES]types.Piece,
+
+    fn init(random: std.Random) RandomBoard {
+        var board: RandomBoard = undefined;
+        for (&board.check_squares) |*squares| squares.* = random.int(u64) & random.int(u64) & random.int(u64);
+        for (&board.mailbox) |*piece| piece.* = types.Piece.new(.White, random.enumValue(types.PieceType));
+        return board;
+    }
+
+    fn late_quiets(self: *const RandomBoard, killers: [2]types.Move) search.LateQuiets {
+        return .{ .killers = killers, .check_squares = &self.check_squares, .mailbox = &self.mailbox };
+    }
+};
+
 fn expect_quiet_pruning_exit_is_exact(comptime Picker: type, random: std.Random, script: *Script, len: usize) !bool {
-    const killers = random_killers(random, script, len);
+    const board = RandomBoard.init(random);
+    const late_quiets = board.late_quiets(random_killers(random, script, len));
     const prune_after = random.uintAtMost(usize, len);
 
     var reference = ReferenceOrder.init(script, len);
     var expected: Searched = .{};
     for (0..len) |step| {
         const move = reference.pick(step);
-        if (step > prune_after and search.is_prunable_quiet(move, killers)) continue;
+        if (step > prune_after and late_quiets.skips(move)) continue;
         expected.add(step, move);
     }
 
@@ -245,8 +263,8 @@ fn expect_quiet_pruning_exit_is_exact(comptime Picker: type, random: std.Random,
     var left_early = false;
     while (picker.next()) |move| {
         const index = picker.index();
-        if (index > prune_after and search.is_prunable_quiet(move, killers)) {
-            if (search.only_prunable_quiets(picker.unpicked(), killers)) {
+        if (index > prune_after and late_quiets.skips(move)) {
+            if (late_quiets.skips_all(picker.unpicked())) {
                 left_early = picker.unpicked().len > 0;
                 break;
             }
@@ -351,7 +369,6 @@ test "move loops: only plain quiet moves that are not killers are prunable" {
         for (QUIET_FLAGS) |flags| {
             const move = Script.move_of(3, flags);
             try std.testing.expect(search.is_prunable_quiet(move, pair));
-            try std.testing.expect(search.only_prunable_quiets(&.{ move, move }, pair));
             try std.testing.expect(!search.only_captures(&.{move}));
         }
         const is_killer = pair[0].to_u16() == killer.to_u16() or pair[1].to_u16() == killer.to_u16();
@@ -361,13 +378,11 @@ test "move loops: only plain quiet moves that are not killers are prunable" {
         for (PROMOTION_FLAGS) |flags| {
             const move = Script.move_of(3, flags);
             try std.testing.expect(!search.is_prunable_quiet(move, pair));
-            try std.testing.expect(!search.only_prunable_quiets(&.{ plain, move }, pair));
             try std.testing.expect(!search.only_captures(&.{move}));
         }
         for (CAPTURE_FLAGS) |flags| {
             const move = Script.move_of(3, flags);
             try std.testing.expect(!search.is_prunable_quiet(move, pair));
-            try std.testing.expect(!search.only_prunable_quiets(&.{ plain, move }, pair));
             try std.testing.expect(search.only_captures(&.{ move, move }));
             try std.testing.expect(!search.only_captures(&.{ move, plain }));
         }
@@ -377,8 +392,43 @@ test "move loops: only plain quiet moves that are not killers are prunable" {
             try std.testing.expect(search.only_captures(&.{move}));
         }
     }
-    try std.testing.expect(search.only_prunable_quiets(&.{}, killers[0]));
     try std.testing.expect(search.only_captures(&.{}));
+}
+
+test "late quiet moves: the plain ones are skipped, a direct check, a killer and a capture are not" {
+    var f = try support.SearchFixture.init("6k1/3q1ppp/8/8/8/8/3R1PPP/R3N1K1 w - - 0 1");
+    defer f.deinit();
+    const check_squares = f.pos.check_squares(.White);
+    const plain = [_]types.Move{ try f.move("a1a7"), try f.move("g2g3"), try f.move("e1f3") };
+    const check = try f.move("a1a8");
+    const killer = try f.move("h2h3");
+    const capture = try f.move("d2d7");
+    const late_quiets: search.LateQuiets = .{ .killers = .{ types.Move.empty(), killer }, .check_squares = &check_squares, .mailbox = &f.pos.mailbox };
+
+    for (plain) |move| try std.testing.expect(late_quiets.skips(move));
+    try std.testing.expect(late_quiets.skips_all(&plain));
+    try std.testing.expect(late_quiets.skips_all(&.{}));
+    for ([_]types.Move{ check, killer, capture }) |move| {
+        try std.testing.expect(!late_quiets.skips(move));
+        try std.testing.expect(!late_quiets.skips_all(&.{ plain[0], move }));
+    }
+}
+
+test "move order: a check that loses nothing comes before the other quiet moves, one that does not" {
+    for ([_]struct { fen: []const u8, first: bool }{
+        .{ .fen = "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", .first = true },
+        .{ .fen = "3r2k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", .first = false },
+    }) |case| {
+        var f = try support.SearchFixture.init(case.fen);
+        defer f.deinit();
+        f.searcher.reset_heuristics(true);
+        const check = try f.move("a1a8");
+        const other = try f.move("g1f1");
+        try std.testing.expectEqual(case.first, first_pick(&f).to_u16() == check.to_u16());
+
+        f.searcher.pawn_history_of(f.pos)[types.Piece.WHITE_KING.pure_index()][other.to] = 1000;
+        try std.testing.expectEqual(if (case.first) check.to_u16() else other.to_u16(), first_pick(&f).to_u16());
+    }
 }
 
 test "move list: appending past the capacity drops the surplus" {
@@ -405,6 +455,9 @@ test "pawn history: a quiet move is raised in the pawn structure it was good in,
 fn first_pick(f: *support.SearchFixture) types.Move {
     var moves = f.pos.legal_moves();
     var picker: movepick.MovePicker = undefined;
-    picker.init(.at(f.searcher, f.pos, types.Move.empty(), false), &moves);
+    const check_squares = switch (f.pos.turn) {
+        inline else => |turn| f.pos.check_squares(turn),
+    };
+    picker.init(.at(f.searcher, f.pos, types.Move.empty(), check_squares, false), &moves);
     return picker.next().?;
 }

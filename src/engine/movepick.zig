@@ -209,10 +209,11 @@ const SearchContext = struct {
     counter_move: types.Move,
     history: *const search.QuietHistory,
     pawn_history: *const search.PieceToHistory,
+    check_squares: position.Position.CheckSquares,
     continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable,
     continuation_weights: [search.CONTINUATION_PLIES_AGO.len]i32,
 
-    pub fn at(searcher: *search.Searcher, pos: *position.Position, hashmove: types.Move, without_continuation_history: bool) Self {
+    pub fn at(searcher: *search.Searcher, pos: *position.Position, hashmove: types.Move, check_squares: position.Position.CheckSquares, without_continuation_history: bool) Self {
         const ply = searcher.ply;
         var continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable = @splat(null);
         if (!without_continuation_history) {
@@ -232,6 +233,7 @@ const SearchContext = struct {
             .counter_move = if (ply >= 1) searcher.counter_moves[@backingInt(pos.turn)][last.from][last.to] else types.Move.empty(),
             .history = &searcher.move_histories.main[@backingInt(pos.turn)],
             .pawn_history = searcher.pawn_history_of(pos),
+            .check_squares = check_squares,
             .continuations = continuations,
             .continuation_weights = .{ parameters.ContHistWeight1, parameters.ContHistWeight2, parameters.ContHistWeight4 },
         };
@@ -283,15 +285,8 @@ const SearchContext = struct {
             const table = continuation orelse continue;
             quiet_score += @divTrunc(@as(i32, table[piece][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
         }
+        if (search.attacks_king(&self.check_squares, pos.mailbox[move.from], move) and see.see_threshold(pos, move, 0)) quiet_score += parameters.SafeCheckBonus;
         return .{ .score = quiet_score };
-    }
-
-    fn greatest_setting(comptime tunable_name: []const u8) i32 {
-        @setEvalBranchQuota(1 << 20);
-        for (parameters.TunableParams) |tunable| {
-            if (std.mem.eql(u8, tunable.name, tunable_name)) return tunable.max_value;
-        }
-        @compileError("no tunable named " ++ tunable_name);
     }
 
     comptime {
@@ -315,12 +310,12 @@ const SearchContext = struct {
             @compileError("a capture whose exchange loses can reach SORT_WINNING_CAPTURE_FLOOR without promoting to a queen");
         }
 
-        const greatest_history = greatest_setting("HistoryGravityMax");
+        const greatest_history = parameters.limits_of("HistoryGravityMax").greatest;
         var greatest_continuation: i32 = 0;
         for (CONTINUATION_WEIGHT_NAMES) |weight_name| {
-            greatest_continuation += @divTrunc(-std.math.minInt(ContinuationEntry) * greatest_setting(weight_name), CONT_HIST_WEIGHT_SCALE);
+            greatest_continuation += @divTrunc(-std.math.minInt(ContinuationEntry) * parameters.limits_of(weight_name).greatest, CONT_HIST_WEIGHT_SCALE);
         }
-        const greatest_quiet = SORT_QUIET + 2 * greatest_history + greatest_continuation;
+        const greatest_quiet = SORT_QUIET + 2 * greatest_history + greatest_continuation + parameters.limits_of("SafeCheckBonus").greatest;
         const greatest_before_bonus = @max(SORT_WINNING_CAPTURE + greatest_capture, SORT_KILLER_1, SORT_KILLER_2, SORT_COUNTER_MOVE, greatest_quiet);
         if (least_bonus + SORT_HASH <= greatest_bonus + greatest_before_bonus) {
             @compileError("a move can score as high as the hash move, which the picker returns first without comparing scores");

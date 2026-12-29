@@ -249,6 +249,37 @@ fn reference_material_draw(pos: *const position.Position) bool {
     return false;
 }
 
+const DirectChecks = struct { given: usize = 0, not_given: usize = 0 };
+
+fn expect_direct_checks(counts: *DirectChecks, pos: *position.Position, moves: []const types.Move) !void {
+    switch (pos.turn) {
+        inline else => |mover| {
+            const opponent = comptime mover.invert();
+            const king = pos.piece_bitboards[types.Piece.new_comptime(opponent, .King).index()];
+            const check_squares = pos.check_squares(mover);
+            for (moves) |move| {
+                if (move.is_capture() or move.is_promotion() or move.is_castle()) continue;
+                const piece = pos.mailbox[move.from];
+                const to: types.Square = @fromBackingInt(@intCast(move.to));
+                support.play(pos, move);
+                const occupied = pos.all_pieces(.White) | pos.all_pieces(.Black);
+                const attacks = if (piece.piece_type() == .Pawn) tables.get_pawn_attacks(mover, to) else tables.get_attacks(piece.piece_type(), to, occupied);
+                support.undo(pos, move);
+                const gives_check = attacks & king != 0;
+                try expectEqual(gives_check, search.attacks_king(&check_squares, piece, move));
+                if (gives_check) counts.given += 1 else counts.not_given += 1;
+            }
+        },
+    }
+}
+
+test "check squares: they name exactly the quiet moves whose own piece attacks the king" {
+    var counts: DirectChecks = .{};
+    try walk_random_games(0xC4EC_5C0A_4E55_EED5, 20, 120, &counts, expect_direct_checks);
+    try expect(counts.given > 1000);
+    try expect(counts.not_given > 100_000);
+}
+
 test "draw: material draws match the reference on random sparse positions" {
     support.init_tables();
     const pos = try support.new_position();

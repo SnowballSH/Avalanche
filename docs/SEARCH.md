@@ -230,9 +230,9 @@
   move, divided by `LMRHistoryDivisor`. Captures use the main history alone,
   and so does every move of a node that follows a null move or is a singular
   verification (see "Continuation history").
-- The three tables share one bonus and gravity rule, and the evaluation swings
-  that the main history also learns from follow the same gravity, so the sum
-  that the divisor applies to spans about three times the range of one.
+- The three tables share one gravity rule (`add_with_gravity`), and the
+  evaluation swings that the main history also learns from follow it too, so
+  the sum that the divisor applies to spans about three times the range of one.
 
 - Two more terms, each one ply:
   - The next ply has had more than `LMRCutoffCount` beta cutoffs since the
@@ -295,6 +295,53 @@
   were measured together: 1,100 games at 8,000 nodes a move, +22.8 Elo
   (+10.1 to +35.5).
 
+## How fast the quiet histories learn
+
+- A beta cutoff by a quiet move, and a quiet move that no answer brings to
+  alpha, are lessons. `quiet_bonus` grows by `QuietBonusMultiplier` for every
+  ply of depth up to `QuietBonusMax`. The moves tried before the refutation lose
+  `QuietMalusPercent` of what it gains (`credit_quiets`); an unanswered move
+  gains (`credit_unanswered_move`). The main and the pawn history take a larger
+  share of a lesson than the continuation histories
+  (`MainHistoryPercent`, `PawnHistoryPercent`, `UnansweredMainPercent`,
+  `UnansweredPawnPercent`).
+- The bonuses are about twice those of 5.0.0. They were fitted, not tuned by
+  games: every read and every update of the tables was logged in 40 searches of
+  250,000 nodes, the log was replayed with other rules, and a rule was scored by
+  how well the tables it leaves behind tell the refutation from the other quiet
+  moves of a node. The replay of the old rule gives the values the engine read,
+  all 5.1 million of them. On 20 searches of 800,000 nodes that the fit had not
+  seen the new rule predicts 19% better than the old one, over 12 whole games
+  28%.
+- Prediction is not strength: +4.3 Elo (standard error 1.9) in the 10,602 games
+  described in "Checks among the quiet moves".
+- Captures keep the old bonus under its own names (`CaptureBonusMultiplier`,
+  `CaptureBonusOffset`, `CaptureBonusMax`).
+- A bonus above `HistoryGravityMax` would throw an entry past its limit and make
+  it oscillate. The settings multiply, so `search.zig` checks the largest
+  product their limits allow when the engine is built.
+
+## Checks among the quiet moves
+
+- `Position.check_squares` gives the squares from which a piece of each type
+  attacks the opponent's king. A quiet move that ends on one of its piece's
+  squares is a direct check (`attacks_king`); discovered checks are not looked
+  for.
+- A direct check that loses no exchange gets `SafeCheckBonus` in the move order.
+  In a fit of 6.4 million quiet moves searched at 400 positions it is worth
+  22,000 points of main history for the chance to raise alpha, more than an entry
+  of that table can reach. The histories cannot learn it: the same move from
+  the same square gives check in one position and not in the next.
+- A direct check is not skipped with the other late quiet moves
+  (`LateQuiets`). Pruned moves were searched after all, for the log only: leaving
+  out a check saves 34 nodes at depth 1 and 2, 59 at depth 3 and 96 at depth 4
+  for every node whose result it makes wrong. Reverse futility pruning saves 213.
+- 10,602 games at 30,000 nodes a move, 13 to 25 changes switched on and off at
+  random: not skipping checks +6.0 Elo, the order +5.1 (standard error 1.9).
+  They were the best of 25, which flatters them. Together with the new history
+  rule they gave +15.4 (standard error 5.6) in 790 other games at 80,000 nodes a
+  move against the engine without the three. The time per node is the same.
+
 ## Continuation history
 
 - `ContinuationHistory` is indexed by the piece and target square of an earlier
@@ -307,9 +354,8 @@
   (`CONTINUATION_PLIES_AGO`, counted from the previous move). Move ordering
   adds all three with the weights `ContHistWeight1`, `ContHistWeight2` and
   `ContHistWeight4`, late move reductions use the first two, and a beta cutoff
-  by a quiet move updates all three for every quiet move searched, with the
-  bonus and gravity rule of the main history. An earlier null move has no
-  entry.
+  by a quiet move updates all three for every quiet move searched ("How fast the
+  quiet histories learn"). An earlier null move has no entry.
 - A node that follows a null move or is a singular verification
   (`is_null_or_singular`) neither reads nor updates the table for its own moves,
   and does not set a counter move. Its children still credit them there when
@@ -370,9 +416,9 @@
   of victim value is 3200 and the history spans ±`HistoryGravityMax` (15649),
   so the victim term leads but a saturated history can lift a capture past
   one of a more valuable piece. An en passant capture counts as a pawn.
-- On a beta cutoff every capture searched at the node is updated with the same
-  bonus and gravity rule as the quiet history: the cutoff move up, the other
-  captures down. Captures are updated whether a capture or a quiet move cut.
+- On a beta cutoff every capture searched at the node is updated by
+  `capture_bonus` with the gravity rule of the quiet histories: the cutoff move
+  up, the other captures down. Captures are updated whether a capture or a quiet move cut.
 - The table is halved between searches and cleared on a new game, like the
   other histories.
 
@@ -426,13 +472,13 @@
   depth, 6% of the exact entries of PV nodes in `bench`. Storing one ply less
   there is untested.
 - A node where no move reaches alpha raises the histories of the quiet move that
-  led to it, the main one and the continuations, by half the bonus the node's own
-  best move would have had (`credit_unanswered_move`). Without this rule a move learns from what follows it
+  led to it, by the bonus the node's own best move would have had
+  (`credit_unanswered_move`). Without this rule a move learns from what follows it
   only through the evaluation swing.
 - Quiet moves have one more history, by the pawn structure (512 slots by the pawn
   key), the piece and its target: where a piece belongs depends on the pawns. It
-  counts in the move order like the main history. It learns from beta cutoffs
-  only, and is not part of the reductions.
+  counts in the move order like the main history. It is not part of the
+  reductions.
 
 ## Move picking
 
@@ -460,8 +506,9 @@ counts do not move.
     exchange passes SEE at `-MovepickSEEMargin`; an en passant capture always
     gets the 1,000,000 and is never put through SEE;
   - the killers 900,000 and 800,000, the counter move 600,000;
-  - any other quiet move its history, the one by pawn structure, and the
-    weighted continuation histories.
+  - any other quiet move its history, the one by pawn structure, the
+    weighted continuation histories, and `SafeCheckBonus` if it is a safe direct
+    check.
 
   A queen promotion adds 1,000,000 and a knight promotion 650,000 to
   whichever of these applies. Quiet scores and the capture history term are
@@ -505,7 +552,7 @@ counts do not move.
   is built: `movepick.zig` derives the largest score any other move can get
   from the score constants, the MVV-LVA table, the range of a
   capture-history and of a continuation-history entry and the upper limits
-  of `HistoryGravityMax` and of the continuation weights, and does not
+  of `HistoryGravityMax`, `SafeCheckBonus` and the continuation weights, and does not
   compile unless the hash move's score is above it. The main history is
   bounded by its gravity rule, not by its type, which is why the upper
   limit of the tunable stands in for it. The same check covers the
@@ -527,9 +574,9 @@ counts do not move.
   padded with the minimum integer so that a full block past the end is
   readable and never exceeds the carried score.
 - Leaving the loop early. In `negamax`, once late move, history or futility
-  pruning has set `skip_quiet`, a quiet move that is neither a killer nor a
-  promotion (`is_prunable_quiet`) is skipped after the excluded-move test and
-  the count of quiet moves, and that count is not read after the loop. If
+  pruning has set `skip_quiet`, a quiet move that is no killer, no promotion
+  and no direct check (`LateQuiets.skips`) is skipped after the excluded-move test
+  and the count of quiet moves, and that count is not read after the loop. If
   every unpicked move is of that kind, the remaining iterations can only
   skip; no search runs between them, so the killers they would compare
   against are the ones the check used, and the loop ends. In
@@ -544,9 +591,8 @@ heavy ties, random pending sets and exchange results, hash moves in random
 slots, picks stopped at a random point, and the winning-capture question and
 the unpicked moves asked for at random. The early exits are checked by running
 each loop's skip rule with and without the exit over the same random lists
-and requiring the same sequence of searched picks, and the three predicates
-(`is_prunable_quiet`, `only_prunable_quiets`, `only_captures`) on every kind
-of move.
+and requiring the same sequence of searched picks, and the predicates
+(`is_prunable_quiet`, `LateQuiets`, `only_captures`) on every kind of move.
 
 ### Measurements
 
