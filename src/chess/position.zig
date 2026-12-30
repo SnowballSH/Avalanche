@@ -88,7 +88,7 @@ pub const Position = struct {
     }
 
     pub fn refresh_evaluation(self: *Position) void {
-        self.evaluator.full_refresh(self);
+        self.evaluator.nnue_evaluator.refresh_accumulator(self);
     }
 
     pub fn deinit(self: *Position) void {
@@ -112,8 +112,7 @@ pub const Position = struct {
 
     pub fn rebuild_evaluation(self: *Position) void {
         self.evaluator.nnue_evaluator.depth = 0;
-        self.evaluator.need_hce = false;
-        self.evaluator.full_refresh(self);
+        self.evaluator.nnue_evaluator.refresh_accumulator(self);
     }
 
     pub fn reset(self: *Position) void {
@@ -192,7 +191,7 @@ pub const Position = struct {
             .Black => self.king_attackers(.Black),
         };
 
-        self.evaluator.full_refresh(self);
+        self.evaluator.nnue_evaluator.refresh_accumulator(self);
     }
 
     fn parse_fullmove(field: []const u8) u32 {
@@ -402,7 +401,7 @@ pub const Position = struct {
         const captured = self.mailbox[to.index()];
         if (captured != types.Piece.NO_PIECE) {
             const moving = self.mailbox[from.index()];
-            self.evaluator.capture_piece(captured, moving, from, to);
+            self.evaluator.nnue_evaluator.capture(captured, moving, from, to);
 
             self.toggle_keys(captured, zobrist.ZobristTable[captured.index()][to.index()]);
             self.piece_bitboards[captured.index()] &= ~types.SquareIndexBB[to.index()];
@@ -424,7 +423,7 @@ pub const Position = struct {
 
     inline fn place(self: *Position, pc: types.Piece, sq: types.Square, comptime keyed: bool) void {
         std.debug.assert(pc != types.Piece.NO_PIECE);
-        self.evaluator.add_piece(pc, sq, self);
+        self.evaluator.nnue_evaluator.toggle(true, pc, sq);
         self.mailbox[sq.index()] = pc;
         self.piece_bitboards[pc.index()] |= types.SquareIndexBB[sq.index()];
         self.occupancy[@backingInt(pc.color())] |= types.SquareIndexBB[sq.index()];
@@ -432,8 +431,9 @@ pub const Position = struct {
     }
 
     inline fn lift(self: *Position, sq: types.Square, comptime keyed: bool) void {
-        self.evaluator.remove_piece(sq, self);
         const pc = self.mailbox[sq.index()];
+        std.debug.assert(pc != types.Piece.NO_PIECE);
+        self.evaluator.nnue_evaluator.toggle(false, pc, sq);
         if (keyed) self.toggle_keys(pc, zobrist.ZobristTable[pc.index()][sq.index()]);
         self.piece_bitboards[pc.index()] &= ~types.SquareIndexBB[sq.index()];
         self.occupancy[@backingInt(pc.color())] &= ~types.SquareIndexBB[sq.index()];
@@ -443,7 +443,7 @@ pub const Position = struct {
     inline fn relocate(self: *Position, from: types.Square, to: types.Square, comptime keyed: bool) void {
         const moving = self.mailbox[from.index()];
         std.debug.assert(moving != types.Piece.NO_PIECE);
-        self.evaluator.move_piece_quiet(from, to, self);
+        self.evaluator.nnue_evaluator.move(moving, from, to);
         if (keyed) self.toggle_keys(moving, zobrist.ZobristTable[moving.index()][from.index()] ^ zobrist.ZobristTable[moving.index()][to.index()]);
         self.piece_bitboards[moving.index()] ^= types.SquareIndexBB[from.index()] | types.SquareIndexBB[to.index()];
         self.occupancy[@backingInt(moving.color())] ^= types.SquareIndexBB[from.index()] | types.SquareIndexBB[to.index()];

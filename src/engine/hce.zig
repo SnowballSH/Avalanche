@@ -182,134 +182,7 @@ const CenterManhattanDistance = [64]i32{
 };
 
 pub const DynamicEvaluator = struct {
-    score_mg: i32 = 0,
-    score_eg_non_mat: i32 = 0,
-    score_eg_material: i32 = 0,
     nnue_evaluator: nnue.NNUE = nnue.NNUE.new(),
-    need_hce: bool = false,
-
-    pub inline fn add_piece(self: *DynamicEvaluator, pc: types.Piece, sq: types.Square, _: *position.Position) void {
-        self.nnue_evaluator.toggle(true, pc, sq);
-        if (self.need_hce) {
-            const i = pc.piece_type().index();
-            if (pc.color() == types.Color.White) {
-                self.score_mg += Material[i][0];
-                self.score_mg += PSQT[i][0][sq.index() ^ 56];
-                self.score_eg_material += Material[i][1];
-                self.score_eg_non_mat += PSQT[i][1][sq.index() ^ 56];
-            } else {
-                self.score_mg -= Material[i][0];
-                self.score_mg -= PSQT[i][0][sq.index()];
-                self.score_eg_material -= Material[i][1];
-                self.score_eg_non_mat -= PSQT[i][1][sq.index()];
-            }
-        }
-    }
-
-    pub inline fn remove_piece(self: *DynamicEvaluator, sq: types.Square, pos: *position.Position) void {
-        const pc = pos.mailbox[sq.index()];
-
-        if (pc != types.Piece.NO_PIECE) {
-            self.nnue_evaluator.toggle(false, pc, sq);
-            if (self.need_hce) {
-                const i = pc.piece_type().index();
-                if (pc.color() == types.Color.White) {
-                    self.score_mg -= Material[i][0];
-                    self.score_mg -= PSQT[i][0][sq.index() ^ 56];
-                    self.score_eg_material -= Material[i][1];
-                    self.score_eg_non_mat -= PSQT[i][1][sq.index() ^ 56];
-                } else {
-                    self.score_mg += Material[i][0];
-                    self.score_mg += PSQT[i][0][sq.index()];
-                    self.score_eg_material += Material[i][1];
-                    self.score_eg_non_mat += PSQT[i][1][sq.index()];
-                }
-            }
-        }
-    }
-
-    pub inline fn capture_piece(self: *DynamicEvaluator, captured: types.Piece, moving: types.Piece, from: types.Square, to: types.Square) void {
-        self.nnue_evaluator.capture(captured, moving, from, to);
-        if (self.need_hce) {
-            const ci = captured.piece_type().index();
-            if (captured.color() == types.Color.White) {
-                self.score_mg -= Material[ci][0];
-                self.score_mg -= PSQT[ci][0][to.index() ^ 56];
-                self.score_eg_material -= Material[ci][1];
-                self.score_eg_non_mat -= PSQT[ci][1][to.index() ^ 56];
-            } else {
-                self.score_mg += Material[ci][0];
-                self.score_mg += PSQT[ci][0][to.index()];
-                self.score_eg_material += Material[ci][1];
-                self.score_eg_non_mat += PSQT[ci][1][to.index()];
-            }
-            const mi = moving.piece_type().index();
-            if (moving.color() == types.Color.White) {
-                self.score_mg -= PSQT[mi][0][from.index() ^ 56];
-                self.score_mg += PSQT[mi][0][to.index() ^ 56];
-                self.score_eg_non_mat -= PSQT[mi][1][from.index() ^ 56];
-                self.score_eg_non_mat += PSQT[mi][1][to.index() ^ 56];
-            } else {
-                self.score_mg += PSQT[mi][0][from.index()];
-                self.score_mg -= PSQT[mi][0][to.index()];
-                self.score_eg_non_mat += PSQT[mi][1][from.index()];
-                self.score_eg_non_mat -= PSQT[mi][1][to.index()];
-            }
-        }
-    }
-
-    pub inline fn move_piece_quiet(self: *DynamicEvaluator, from: types.Square, to: types.Square, pos: *position.Position) void {
-        const pc = pos.mailbox[from.index()];
-        if (pc != types.Piece.NO_PIECE) {
-            self.nnue_evaluator.move(pc, from, to);
-            if (self.need_hce) {
-                const i = pc.piece_type().index();
-                if (pc.color() == types.Color.White) {
-                    self.score_mg -= PSQT[i][0][from.index() ^ 56];
-                    self.score_mg += PSQT[i][0][to.index() ^ 56];
-                    self.score_eg_non_mat -= PSQT[i][1][from.index() ^ 56];
-                    self.score_eg_non_mat += PSQT[i][1][to.index() ^ 56];
-                } else {
-                    self.score_mg += PSQT[i][0][from.index()];
-                    self.score_mg -= PSQT[i][0][to.index()];
-                    self.score_eg_non_mat += PSQT[i][1][from.index()];
-                    self.score_eg_non_mat -= PSQT[i][1][to.index()];
-                }
-            }
-        }
-    }
-
-    pub fn full_refresh(self: *DynamicEvaluator, pos: *position.Position) void {
-        self.nnue_evaluator.refresh_accumulator(pos);
-        self.refresh_hce(pos);
-    }
-
-    pub fn refresh_hce(self: *DynamicEvaluator, pos: *position.Position) void {
-        var mg: i32 = 0;
-        var eg_material: i32 = 0;
-        var eg_non_mat: i32 = 0;
-        for (pos.mailbox, 0..) |piece, index| {
-            if (piece == types.Piece.NO_PIECE) {
-                continue;
-            }
-            const i = piece.piece_type().index();
-            if (piece.color() == types.Color.White) {
-                mg += Material[i][0];
-                mg += PSQT[i][0][index ^ 56];
-                eg_material += Material[i][1];
-                eg_non_mat += PSQT[i][1][index ^ 56];
-            } else {
-                mg -= Material[i][0];
-                mg -= PSQT[i][0][index];
-                eg_material -= Material[i][1];
-                eg_non_mat -= PSQT[i][1][index];
-            }
-        }
-
-        self.score_mg = mg;
-        self.score_eg_material = eg_material;
-        self.score_eg_non_mat = eg_non_mat;
-    }
 };
 
 pub inline fn distance_eval(pos: *position.Position, comptime white_winning: bool) i32 {
@@ -338,6 +211,7 @@ pub inline fn distance_eval(pos: *position.Position, comptime white_winning: boo
 pub const EvalMode = enum { scaled, raw };
 
 /// 1024ths of the network's output that the search sees. See docs/SEARCH.md, "Evaluation scale".
+const MAX_PHASE: i32 = 24;
 const EVAL_SCALE: i32 = 860;
 
 /// 1024ths of the network's output in the evaluations of a build with its default options, before the fifty-move counter.
@@ -363,6 +237,38 @@ pub fn in_win_rate_model_units(pos: *const position.Position, score: i32) i32 {
     return @divTrunc(score * (700 + @divTrunc(win_rate_model_material(pos), 32) - decay), EVAL_SCALE - decay);
 }
 
+/// The score for White of a position without pawns and with at most a rook or two minor pieces besides the kings.
+fn evaluate_by_hand(pos: *position.Position) i32 {
+    @branchHint(.cold);
+    var middlegame: i32 = 0;
+    var material: i32 = 0;
+    var placement: i32 = 0;
+    var pieces = pos.all_all_pieces();
+    while (pieces != 0) : (pieces &= pieces - 1) {
+        const square: usize = @ctz(pieces);
+        const piece = pos.mailbox[square];
+        const kind = piece.piece_type().index();
+        const is_white = piece.color() == .White;
+        const sign: i32 = if (is_white) 1 else -1;
+        const seen_from_owner = if (is_white) square ^ 56 else square;
+        middlegame += sign * (Material[kind][0] + PSQT[kind][0][seen_from_owner]);
+        material += sign * Material[kind][1];
+        placement += sign * PSQT[kind][1][seen_from_owner];
+    }
+
+    const phase: i32 = @intCast(pos.phase());
+    const fifty: i32 = pos.history[pos.game_ply].fifty;
+    const endgame = if (phase == 0)
+        material + placement
+    else if (pos.piece_bitboards[types.Piece.BLACK_KING.index()] == pos.all_pieces(.Black))
+        @max(100, material + distance_eval(pos, true) + @divTrunc(placement, 2) - fifty)
+    else if (pos.piece_bitboards[types.Piece.WHITE_KING.index()] == pos.all_pieces(.White))
+        @min(-100, material + distance_eval(pos, false) + @divTrunc(placement, 2) + fifty)
+    else
+        material + placement;
+    return @divTrunc(middlegame * phase + endgame * (MAX_PHASE - phase), MAX_PHASE);
+}
+
 pub inline fn evaluate_comptime(pos: *position.Position, comptime color: types.Color) i32 {
     return evaluate_mode(pos, color, .scaled);
 }
@@ -374,51 +280,8 @@ pub fn evaluate_mode(pos: *position.Position, comptime color: types.Color, compt
         if (mode == .raw) return result;
         result = scale_network_output(result);
     } else {
-        if (!pos.evaluator.need_hce) {
-            pos.evaluator.need_hce = true;
-            pos.evaluator.refresh_hce(pos);
-        }
-        const phase = pos.phase();
-        var mg_phase: i32 = 0;
-        var eg_phase: i32 = 0;
-        var mg_score: i32 = 0;
-        var eg_score: i32 = 0;
-
-        mg_phase = @as(i32, @intCast(phase));
-        if (mg_phase > 24) {
-            mg_phase = 24;
-        }
-        eg_phase = 24 - mg_phase;
-
-        mg_score = pos.evaluator.score_mg;
-        eg_score = pos.evaluator.score_eg_material;
-
-        while (true) {
-            if (phase <= 4 and phase >= 1 and !pos.has_pawns()) {
-                if (pos.piece_bitboards[types.Piece.BLACK_KING.index()] == pos.all_pieces(types.Color.Black)) {
-                    eg_score += distance_eval(pos, true);
-                    eg_score += @divTrunc(pos.evaluator.score_eg_non_mat, 2);
-                    eg_score = @max(100, eg_score - @as(i32, @intCast(pos.history[pos.game_ply].fifty)));
-                    break;
-                } else if (pos.piece_bitboards[types.Piece.WHITE_KING.index()] == pos.all_pieces(types.Color.White)) {
-                    eg_score += distance_eval(pos, false);
-                    eg_score += @divTrunc(pos.evaluator.score_eg_non_mat, 2);
-                    eg_score = @min(-100, eg_score + @as(i32, @intCast(pos.history[pos.game_ply].fifty)));
-                    break;
-                }
-            }
-
-            eg_score += pos.evaluator.score_eg_non_mat;
-
-            break;
-        }
-
-        const score = @divTrunc(mg_score * mg_phase + eg_score * eg_phase, 24);
-        if (color == types.Color.White) {
-            result = score;
-        } else {
-            result = -score;
-        }
+        const score = evaluate_by_hand(pos);
+        result = if (color == .White) score else -score;
     }
 
     if (!pos.has_pawns() and pos.phase() <= 5 and @as(i32, @intCast(@abs(result))) >= 16 and is_material_drawish(pos)) {

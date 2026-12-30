@@ -646,7 +646,7 @@ test "eval: nnue incremental equals fresh refresh (startpos)" {
 
     const after_set_fen = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
 
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const after_full_refresh = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     try expect(after_set_fen == after_full_refresh);
 }
@@ -670,7 +670,7 @@ test "eval: nnue incremental equals fresh refresh after moves" {
     const incremental_w = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     const incremental_b = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
 
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const fresh_w = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     const fresh_b = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
 
@@ -806,7 +806,7 @@ test "eval: nnue incremental equals fresh after a capture" {
     pos.play_move(types.Color.White, m3);
 
     const incremental = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const fresh = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
     try expect(incremental == fresh);
 }
