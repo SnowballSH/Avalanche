@@ -6,12 +6,23 @@ time.
 | Head | Network | Selected by |
 |---|---|---|
 | single | `(768x16hm -> 1024)x2 -> SCReLU -> 1x8` | `-Dhead=single`, `TRAIN_ARCH=single` |
-| multi (default build) | `(768x16hm -> 1024)x2 -> pairwise CReLU -> L1(1024 -> 16) -> [CReLU, CReLU²] -> L2(32 -> 32) CReLU -> L3(32 -> 1)`, L1 to L3 x8 | `-Dhead=multi`, `TRAIN_ARCH=multi` |
+| multi (default build) | `(768x16hm + threats + pawn pairs -> 768)x2 -> pairwise CReLU -> L1(768 -> 16) -> [CReLU, CReLU²] -> L2(32 -> 32) CReLU -> L3(32 -> 1)`, L1 to L3 x8 | `-Dhead=multi`, `TRAIN_ARCH=multi` |
 
 `-Dhead` defaults to `auto`: the head of the `-Dnet` file, recognised by its header. So
 `zig build -Dnet=multi.nnue` and `make EVALFILE=multi.nnue` build a multi-layer engine with no other
-flag, and the default build (`nets/dianguang-5-reordered.nnue`) is multi-layer. An explicit `-Dhead` that
+flag, and the default build (`nets/huoshi-d.nnue`) is multi-layer. An explicit `-Dhead` that
 contradicts the file is a compile error.
+
+Huoshi-D is the reordered network from [OpenBench #84](https://openbench.snowballsh.com/test/84/)
+(`45C4C6B0`). Its v3 header stores width 768 at byte 20 and relation mask 3 at byte 60.
+After the aligned multi-layer head come 59,808 threat rows and 4,560 pawn-pair rows,
+each with 768 signed bytes. Each perspective adds its relation sum before pairwise
+activation. A change of king half rebuilds the relation sums. Otherwise the engine
+updates only affected attacks, defenses and pawn pairs from the nearest evaluated ancestor.
+
+The 1024-wide multi-layer examples and v2 offsets below describe Dianguang-5.
+Build it with `zig build -Dnet=nets/dianguang-5-reordered.nnue`. Switching between
+these architectures requires a rebuild because the embedded header fixes the layout.
 
 `setoption name EvalFile` loads a network of the build's architecture and refuses anything else,
 keeping the current network. A multi-layer build answers `WrongArchitecture` to a file with the
@@ -697,8 +708,8 @@ Dianguang-5 from 83.3 to 68.6 non-zero blocks; fitted on 14,097 of them, 83.0 to
 On a Neoverse N1 the time per node falls by 1.9% (`bench` searches the same tree). Every net gains
 from it once, after training.
 
-`nets/dianguang-5-reordered.nnue` is Dianguang-5 in that order, fitted on all of those positions, and
-the default network. It replaced `nets/dianguang-5.nnue`, the order the trainer wrote, which is in the
+`nets/dianguang-5-reordered.nnue` is Dianguang-5 in that order, fitted on all of those positions.
+It replaced `nets/dianguang-5.nnue`, the order the trainer wrote, which is in the
 history up to commit 7d1f0a5.
 
 ### Accumulator kernels
