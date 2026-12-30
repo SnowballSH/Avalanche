@@ -201,6 +201,24 @@ test "search: a move that a later window of the iteration refutes does not repla
     try expect(!s.improves_on_the_previous_best());
 }
 
+test "go nodes: a search on one thread stops at the limit to the node" {
+    const lines = [_][]const u8{
+        "r2qr1k1/pb1nbppp/1pn1p3/2ppP3/3P4/2PB1NN1/PP3PPP/R1BQR1K1 w - - 4 12",
+        "2rr2k1/1p4bp/p1q1p1p1/4Pp1n/2PB4/1PN3P1/P3Q2P/2RR2K1 w - f6 0 20",
+    };
+    for (lines) |line| {
+        var f = try support.SearchFixture.init(line);
+        defer f.deinit();
+        for (1..17) |checks| {
+            const limit = checks * search.LIMIT_CHECK_INTERVAL;
+            f.renew_searcher();
+            f.searcher.max_nodes = limit;
+            _ = f.run(null);
+            try expectEqual(limit, f.searcher.total_nodes());
+        }
+    }
+}
+
 test "go mate: stops once a short enough mate is proven" {
     var f = try support.SearchFixture.init("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4");
     defer f.deinit();

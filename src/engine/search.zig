@@ -1646,6 +1646,10 @@ pub const Searcher = struct {
             }
 
             if (depth <= parameters.RazoringDepth and eval - parameters.RazoringBase + parameters.RazoringMargin * @as(i32, @intCast(depth)) < alpha) {
+                if (self.must_unwind()) {
+                    self.time_stop = true;
+                    return 0;
+                }
                 return self.quiesce(pos, color, mode, alpha, beta, false);
             }
 
@@ -2101,7 +2105,7 @@ pub const Searcher = struct {
     }
 
     /// The quiescence search of a node that is not drawn and not at the last ply. `negamax` has already tested that
-    /// when it gets here at its own ply.
+    /// when it gets here with no depth left. It counts the node, so the limits must have been tested since the last count.
     fn quiesce(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, initial_alpha: i32, beta: i32, in_check: bool) i32 {
         var alpha = initial_alpha;
         const opp_color = if (color == types.Color.White) types.Color.Black else types.Color.White;
