@@ -167,8 +167,8 @@ uses.
 
 Everything else a node touches belongs to the owner alone and is placed by the
 compiler: the scalars `ply`, `seldepth`, `nmp_min_ply` and `time_stop`, the
-read-mostly `ttable`, `move_histories`, `root_board`, `thread_id` and
-`root_history_len`, `hash_history`, and the per-ply arrays (`pv_size`,
+read-mostly `ttable`, `move_histories`, `root_board` and `thread_id`,
+`hash_history`, and the per-ply arrays (`pv_size`,
 `exclude_move`, `eval_history`, `raw_eval_history`, `move_history`,
 `moved_piece_history`, `killer`, `pv`). Pulling the scalars to the front by
 over-aligning them, and nesting them next to the cross-thread state, were both

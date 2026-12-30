@@ -36,6 +36,17 @@
   would be wrong at the other parity, and an exact 0, which a probe would
   turn into a draw.
 
+## A repetition on offer
+
+- When the side to move can go back to an earlier position with one move, the node is worth at
+  least a draw: alpha is raised to the draw score before any move is searched
+  (`cuckoo.has_upcoming_repetition`, a table of the keys of all single moves of a piece).
+- The key that separates the two positions must be a move of the side to move. That is so exactly
+  when the opponent's moves since then cancel out, which is an exclusive-or of the keys in the
+  history and needs no table. Inside the search tree this was not tested: with the king out and back
+  and the enemy rook moved on in three steps, the missing move was the rook's, and a side that
+  was losing was credited with a draw. In `bench` that was 1,443 of 18,795 such draws.
+
 ## Tablebases
 
 - Syzygy probing is `src/syzygy`, a Zig port of Pyrrhic (docs/SYZYGY.md). Its move generation

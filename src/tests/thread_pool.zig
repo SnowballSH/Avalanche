@@ -72,7 +72,6 @@ test "thread pool: every posted job runs and stops, whenever the stop flag is ra
     var main = search.Searcher.new();
     defer main.deinit();
     try main.hash_history.append(pos.hash);
-    main.root_history_len = main.hash_history.items.len;
 
     var pool: thread_pool.ThreadPool = .{};
     defer pool.deinit();

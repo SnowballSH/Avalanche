@@ -456,7 +456,6 @@ test "search: a node whose moves all fail low names no best move of its own and 
 fn negamax_below_the_root(f: *support.SearchFixture, comptime node: search.NodeType, depth: usize, alpha: i32, beta: i32) i32 {
     const s = f.searcher;
     s.ply = 1;
-    s.root_history_len = s.hash_history.items.len - 1;
     s.time_stop = false;
     return switch (f.pos.turn) {
         inline else => |turn| s.negamax(f.pos, turn, .scaled, depth, alpha, beta, false, node, false),

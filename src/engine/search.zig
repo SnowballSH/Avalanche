@@ -457,7 +457,6 @@ pub const Searcher = struct {
 
     ply: u32 = 0,
     seldepth: u32 = 0,
-    root_history_len: usize = 0,
 
     exclude_move: [MAX_PLY]types.Move = undefined,
     nmp_min_ply: u32 = 0,
@@ -840,7 +839,6 @@ pub const Searcher = struct {
         self.info_out = out;
         defer self.info_out = null;
         @atomicStore(bool, &self.shared.is_searching, true, .release);
-        self.root_history_len = self.hash_history.items.len;
         pos.evaluator.nnue_evaluator.reset_depth(pos);
         self.time_stop = false;
         self.reset_heuristics(false);
@@ -1386,7 +1384,6 @@ pub const Searcher = struct {
         self.root_evaluation_pending = true;
         self.hash_history.clear();
         self.hash_history.append_slice(main.hash_history.items) catch unreachable;
-        self.root_history_len = main.root_history_len;
         self.ttable = main.ttable;
         self.root_move_count = main.root_move_count;
         self.root_restricted = main.root_restricted;
@@ -1475,11 +1472,10 @@ pub const Searcher = struct {
 
         self.record_node();
 
-        const repetition_ply = self.hash_history.items.len -| self.root_history_len;
         const upcoming_draw = self.contempt_score();
         var alpha_to_beat = initial_alpha;
         if (!is_root and alpha < upcoming_draw and
-            cuckoo.has_upcoming_repetition(pos, self.hash_history.items, @as(u32, @intCast(repetition_ply))))
+            cuckoo.has_upcoming_repetition(pos, self.hash_history.items))
         {
             alpha = upcoming_draw;
             alpha_to_beat = alpha;

@@ -1,6 +1,7 @@
 const std = @import("std");
 const types = @import("../chess/types.zig");
 const tables = @import("../chess/tables.zig");
+const cuckoo = @import("../chess/cuckoo.zig");
 const position = @import("../chess/position.zig");
 const perft = @import("../chess/perft.zig");
 const utils = @import("../chess/utils.zig");
@@ -666,5 +667,34 @@ test "sliding attacks: computed and looked up, they are those of a walk along th
             try expectEqual(diagonal, tables.computed_bishop_attacks(square, occ));
             try expectEqual(diagonal, tables.looked_up_bishop_attacks(square, occ));
         }
+    }
+}
+
+test "upcoming repetition: only a move of the side to move goes back to an earlier position" {
+    support.init_search();
+    const pos = try support.new_position();
+    defer support.destroy_position(pos);
+
+    const ROOKS = "r6k/8/8/8/8/8/P7/R6K b - - 0 1";
+    for ([_]struct { fen: []const u8 = ROOKS, moves: []const []const u8, repeats: bool }{
+        .{ .moves = &.{ "h8g8", "a1c1", "g8h8" }, .repeats = true },
+        .{ .moves = &.{ "h8g8", "a1c1" }, .repeats = false },
+        .{ .moves = &.{ "h8g8", "a2a3", "g8h8" }, .repeats = false },
+        .{ .moves = &.{ "h8g8", "a1c1", "g8g7", "c1f1", "g7h8" }, .repeats = true },
+        .{ .moves = &.{ "h8g8", "a1c1", "g8g7", "c1c4", "g7h8" }, .repeats = false },
+        // Back at a8 the black rook would repeat the first position, but White is to move.
+        .{ .moves = &.{ "a8b8", "h1g1", "b8c8", "g1h1", "c8d8" }, .repeats = false },
+        // With the bishop between a1 and e1 the rook cannot go back in one move.
+        .{ .fen = "7k/8/8/8/8/8/8/R6K b - - 0 1", .moves = &.{ "h8g8", "a1a3", "g8g7", "a3e3", "g7h7", "e3e1", "h7h8" }, .repeats = true },
+        .{ .fen = "7k/8/8/8/8/8/8/R1B4K b - - 0 1", .moves = &.{ "h8g8", "a1a3", "g8g7", "a3e3", "g7h7", "e3e1", "h7h8" }, .repeats = false },
+    }) |case| {
+        pos.set_fen(case.fen);
+        var history: [8]u64 = undefined;
+        history[0] = pos.hash;
+        for (case.moves, 1..) |text, ply| {
+            _ = try support.play_uci(pos, text);
+            history[ply] = pos.hash;
+        }
+        try expectEqual(case.repeats, cuckoo.has_upcoming_repetition(pos, history[0 .. case.moves.len + 1]));
     }
 }
