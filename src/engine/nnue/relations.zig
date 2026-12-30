@@ -172,10 +172,20 @@ const Frame = struct {
             const occ = pos.all_all_pieces();
             self.sources = occ & ~(pos.piece_bitboards[5] | pos.piece_bitboards[13]);
             const changed: u64 = if (prev) |old| blk: {
-                const Vec = @Vector(64, u8);
-                const before: Vec = @bitCast(old.board);
-                const after: Vec = @bitCast(self.board);
-                break :blk @bitCast(before != after);
+                // Wasm SIMD needs one 16-byte comparison per bitmask. Packing
+                // a 64-lane comparison directly loses changed squares there.
+                const lanes = if (arch.wasm_simd) 16 else 64;
+                const Vec = @Vector(lanes, u8);
+                const Mask = @Int(.unsigned, lanes);
+                var bits: u64 = 0;
+                inline for (0..64 / lanes) |block| {
+                    const start = block * lanes;
+                    const before: Vec = @bitCast(old.board[start..][0..lanes].*);
+                    const after: Vec = @bitCast(self.board[start..][0..lanes].*);
+                    const mask: Mask = @bitCast(before != after);
+                    bits |= @as(u64, mask) << start;
+                }
+                break :blk bits;
             } else ~@as(u64, 0);
             self.occ = occ;
             var sources = self.sources;
