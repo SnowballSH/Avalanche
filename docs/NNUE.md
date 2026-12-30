@@ -130,8 +130,9 @@ generated, showed nothing (-0.5% and -0.3%, se 0.5) and were left out.
 **Lazy updates.** `push` (first thing in `play_move`) opens a frame, `record` notes the piece changes
 in it, and `commit` closes it; for a king move it compares the bucket and
 mirror side of the king's old and new square and marks that perspective for a rebuild if they
-differ. `commit` then looks the new position up in the evaluation cache. If its evaluation is
-there, the frame is left as a record: nothing is computed, and nothing will be unless a
+differ. On AArch64 that is all, and nothing is computed until an evaluation misses the cache (see the
+end of this section). On other processors `commit` then looks the new position up in the evaluation
+cache. If its evaluation is there, the frame is left as a record: nothing is computed, and nothing will be unless a
 descendant needs it. The same goes for a move that gives check: the search does not evaluate a
 position in check, so such a position is never in the cache either, and its accumulators used to
 be computed on every visit. Otherwise the frame's accumulators are computed at once.
@@ -168,7 +169,7 @@ for 3 s with a 256 MiB hash:
 | deferred to the evaluation, with that cache (a Zen 5 server CPU) | +2.8% | -2.6% |
 | eager on a cache miss, with that cache | +4.7% | +0.3% |
 | eager on a cache miss, 2^16 entries of 8 bytes | +5.1% | +1.7% |
-| eager on a cache miss, 2^17 entries of 8 bytes (what the engine does) | +5.3% | +1.1% |
+| eager on a cache miss, 2^17 entries of 8 bytes (what the engine does on x86-64) | +5.3% | +1.1% |
 
 A frame holds two perspectives. Per frame, 2.0 were computed before; now 1.40 are in `bench`, and
 1.53 at depth 18 with 2^16 entries (1.42 with 2^18). The cache alone gains little on this machine,
@@ -184,6 +185,16 @@ server CPU the prefetch alone had shown nothing with 2^17 entries (`bench` +0.5%
 -0.3%). Tried and left out: 16-byte entries with the whole key (the fourth row of
 the table against the fifth: the smaller table stays in the caches better). The measurements were
 taken with 24 output bits and 40 hash bits in an entry.
+
+On AArch64 the update waits for the evaluation (`UPDATES_WITH_THE_MOVE` in `nnue.zig`). On a Neoverse
+N1 the lookup in `commit` was 3.8% of the samples of a profile of `bench`: the slot, fetched just
+before the move, has not arrived, and whether there is work to do is hard to predict. When the
+evaluation asks, the transposition table has been probed in the meantime. A position that is in the
+cache, is in check or is cut off by the transposition table costs neither lookup nor update. Nodes
+per second against the eager update, same tree, a new process for every run: `bench` +2.5% (standard
+error 0.2), searches of
+400,000 nodes with a 16 MiB hash +2.8% (0.3), of 1,500,000 nodes with 256 MiB +2.6% (0.3). An Apple
+M4, which looks much further ahead than the N1, has not been timed.
 
 **Compact feature rows.** An update waits for memory, not for arithmetic: the hottest instructions
 of an update and of a rebuild are the loads of the weight rows, which come from all over a 24 MiB

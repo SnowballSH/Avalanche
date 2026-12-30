@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("../platform.zig");
 const large_memory = platform.large_memory;
 pub const weights = @import("weights.zig");
@@ -244,6 +245,10 @@ else
 
 pub const STACK_CAP = 254;
 
+/// Whether the accumulators of a position that has to be evaluated are computed as soon as it is reached. See
+/// docs/NNUE.md, "Lazy updates".
+const UPDATES_WITH_THE_MOVE = builtin.cpu.arch != .aarch64;
+
 const Feature = struct {
     piece: types.Piece,
     square: types.Square,
@@ -361,7 +366,7 @@ pub const NNUE = struct {
         if (comptime weights.NUM_INPUT_BUCKETS > 1) {
             if (king_moved) self.flag_king_bucket_change(pos, mover);
         }
-        if (!gives_check and self.storage.?.cache.get(pos.hash) == null) self.materialize(pos);
+        if (UPDATES_WITH_THE_MOVE and !gives_check and self.storage.?.cache.get(pos.hash) == null) self.materialize(pos);
     }
 
     pub inline fn prefetch_evaluation(self: *const NNUE, key: u64) void {
