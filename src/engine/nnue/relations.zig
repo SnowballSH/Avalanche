@@ -56,7 +56,13 @@ const capacity = (if (arch.threats) 62 * 8 else 0) + (if (arch.pairs) 372 else 0
 const List = struct {
     rows: [capacity]Ids = undefined,
     len: usize = 0,
+    // Issue both prefetches as soon as a changed row is known. Reference
+    // enumeration can collect indices without loading the network.
+    preload: ?*const Weights = null,
     fn push(self: *List, ids: Ids) void {
+        if (self.preload) |weights| {
+            inline for (0..2) |side| @prefetch(&weights[ids[side]], .{});
+        }
         self.rows[self.len] = ids;
         self.len += 1;
     }
@@ -166,8 +172,10 @@ const Frame = struct {
         const prev = if (parent) |p| if (std.meta.eql(p.flip, self.flip)) p else null else null;
         var adds: List = undefined;
         adds.len = 0;
+        adds.preload = weights;
         var subs: List = undefined;
         subs.len = 0;
+        subs.preload = weights;
         if (arch.threats) {
             const occ = pos.all_all_pieces();
             self.sources = occ & ~(pos.piece_bitboards[5] | pos.piece_bitboards[13]);
@@ -237,11 +245,6 @@ const Frame = struct {
             } else self.pawn_changes(~@as(u64, 0), &adds);
         }
         const plus = adds.slice();
-        inline for (.{ plus, subs.slice() }) |group| {
-            for (group) |ids| {
-                inline for (0..2) |side| @prefetch(&weights[ids[side]], .{});
-            }
-        }
         inline for (0..2) |side| {
             const Vec = @Vector(128, i16);
             var i: usize = 0;
