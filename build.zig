@@ -39,6 +39,7 @@ const Native = struct {
             .optimize = native.optimize,
             .link_libc = true,
             .strip = native.strip,
+            .omit_frame_pointer = native.optimize == .fast,
         });
         native.configuration.add_to(module);
         return module;
