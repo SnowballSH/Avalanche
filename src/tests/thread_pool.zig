@@ -3,6 +3,7 @@ const platform = @import("../platform.zig");
 const types = @import("../chess/types.zig");
 const hce = @import("../engine/hce.zig");
 const search = @import("../engine/search.zig");
+const correction_history = @import("../engine/correction_history.zig");
 const thread_pool = @import("../engine/thread_pool.zig");
 const support = @import("support.zig");
 const expect = std.testing.expect;
@@ -56,6 +57,29 @@ test "thread pool: a shut-down pool holds no memory and can be started again" {
     try expectEqual(@as(usize, 1), pool.count());
 }
 
+test "thread pool: the threads of a group use one table of corrections, which its first thread owns" {
+    if (comptime !platform.has_threads) return error.SkipZigTest;
+    platform.io = std.testing.io;
+    support.init_tables();
+    search.init_lmr();
+
+    const most = correction_history.MAX_THREADS_PER_TABLE;
+    var pool: thread_pool.ThreadPool = .{};
+    defer pool.deinit();
+    for ([_]usize{ 3, most - 1, most, 0, 1 }) |helpers| {
+        pool.resize(helpers);
+        const second_owner = if (helpers < most) null else helpers + 1 - (helpers + 1) / 2;
+        try expectEqual(second_owner orelse helpers + 1, pool.main_corrections_users);
+        for (0..helpers) |i| {
+            const thread = i + 1;
+            const owner = if (second_owner) |second| (if (thread >= second) second else 0) else 0;
+            try expectEqual(owner, pool.worker(i).corrections_owner);
+            const owned_slots = pool.worker(i).searcher.own_corrections.slots.len;
+            if (owner == thread) try expect(owned_slots >= (helpers + 1 - thread) * correction_history.SLOTS_PER_THREAD) else try expectEqual(@as(usize, 0), owned_slots);
+        }
+    }
+}
+
 const STRESS_HELPERS = 3;
 const STRESS_CYCLES = 2000;
 const STRESS_RESET_EVERY = 500;
@@ -77,7 +101,7 @@ test "thread pool: every posted job runs and stops, whenever the stop flag is ra
     defer pool.deinit();
     pool.resize(STRESS_HELPERS);
     try expectEqual(@as(usize, STRESS_HELPERS), pool.count());
-    for (0..STRESS_HELPERS) |i| pool.worker(i).searcher.adopt_root(&main, pos);
+    for (0..STRESS_HELPERS) |i| pool.worker(i).searcher.adopt_root(&main, pos, main.corrections);
 
     var prng = std.Random.DefaultPrng.init(0xC0FFEE);
     const random = prng.random();

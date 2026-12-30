@@ -73,10 +73,11 @@
   and king. Both are maintained in the piece operations; Debug builds check them
   against `compute_pawn_hash()` and `compute_nonpawn_hash(c)` after every
   `play_move`.
-- Each `Searcher` has `pawn_correction: [2][16384]i16` and
-  `nonpawn_correction: [2][2][16384]i16`, indexed by side to move, then (for
-  non-pawn) the key's color, then the low 14 bits of the key. All are cleared on
-  `ucinewgame`.
+- A `CorrectionHistory` has 16,384 slots for one search thread. The low bits of
+  a key choose the slot, and a slot has an entry for each side to move and kind
+  of key: `pawn`, and `nonpawn` for either color. All are cleared on
+  `ucinewgame`. Search threads share a table (docs/THREADS.md, "Correction
+  histories").
 - Entries are in 1/256 cp and bounded by ±8192 (32 cp). The corrected eval,
   `raw + (8 * pawn + 6 * (nonpawn_white + nonpawn_black)) / (256 * 8)` clamped
   below the TB/mate bands, is the `static_eval` used by pruning, reductions and

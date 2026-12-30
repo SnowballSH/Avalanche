@@ -281,7 +281,7 @@ test "helpers: a helper's job leaves is_searching to the UCI thread and the main
     helper.init();
     defer helper.deinit();
     helper.thread_id = 1;
-    helper.adopt_root(f.searcher, f.pos);
+    helper.adopt_root(f.searcher, f.pos, f.searcher.corrections);
 
     helper.shared.is_searching = true;
     helper.start_helper(f.pos.turn, .scaled, 2, -hce.MateScore, hce.MateScore);
@@ -378,7 +378,7 @@ test "reset_heuristics: ageing halves the histories towards zero, keeps the corr
     const s = f.searcher;
     const move = try f.move("e2e4");
     const last_ply = search.MAX_PLY;
-    const last_key = search.CORRHIST_SIZE - 1;
+    const last_slot = &s.own_corrections.slots[s.own_corrections.slots.len - 1];
     s.killer[last_ply] = .{ move, move };
     s.pv[last_ply][search.MAX_PLY - 1] = move;
     s.pv_size[last_ply] = 1;
@@ -386,8 +386,7 @@ test "reset_heuristics: ageing halves the histories towards zero, keeps the corr
     s.move_histories.main[1][1][63][1][63] = -7;
     s.move_histories.continuation[11][63][11][63] = 9;
     s.capture_history[11][63][5] = -5;
-    s.pawn_correction[1][last_key] = 33;
-    s.nonpawn_correction[1][1][last_key] = -33;
+    last_slot.* = .{ .pawn = .{ 0, 33 }, .nonpawn = .{ .{ 0, 0 }, .{ 0, -33 } } };
     @memset(&s.reduction_history, 3);
     @memset(&s.cutoff_count, 5);
 
@@ -402,15 +401,15 @@ test "reset_heuristics: ageing halves the histories towards zero, keeps the corr
     try expectEqual(@as(i16, @divTrunc(-7, 2)), s.move_histories.main[1][1][63][1][63]);
     try expectEqual(@as(i16, @divTrunc(9, 2)), s.move_histories.continuation[11][63][11][63]);
     try expectEqual(@as(i16, @divTrunc(-5, 2)), s.capture_history[11][63][5]);
-    try expectEqual(@as(i16, 33), s.pawn_correction[1][last_key]);
-    try expectEqual(@as(i16, -33), s.nonpawn_correction[1][1][last_key]);
+    try expectEqual(@as(i16, 33), last_slot.pawn[1]);
+    try expectEqual(@as(i16, -33), last_slot.nonpawn[1][1]);
 
     s.reset_heuristics(true);
     try expectEqual(@as(i16, 0), s.move_histories.main[1][1][63][1][63]);
     try expectEqual(@as(i16, 0), s.move_histories.continuation[11][63][11][63]);
     try expectEqual(@as(i16, 0), s.capture_history[11][63][5]);
-    try expectEqual(@as(i16, 0), s.pawn_correction[1][last_key]);
-    try expectEqual(@as(i16, 0), s.nonpawn_correction[1][1][last_key]);
+    try expectEqual(@as(i16, 0), last_slot.pawn[1]);
+    try expectEqual(@as(i16, 0), last_slot.nonpawn[1][1]);
 }
 
 const DrawnScores = struct { quiescence: i32, negamax: i32 };

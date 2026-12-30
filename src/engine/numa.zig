@@ -59,17 +59,42 @@ pub const Topology = struct {
     }
 
     pub fn node_for_thread(self: *const Topology, thread_index: usize) usize {
-        const sizes = self.node_sizes();
-        var threads_on: [MAX_NODES]usize = @splat(0);
-        var chosen: usize = 0;
-        for (0..thread_index + 1) |_| {
-            chosen = 0;
-            for (1..self.node_count) |node| {
-                // (threads_on[node] + 1) / sizes[node] < (threads_on[chosen] + 1) / sizes[chosen]
-                if ((threads_on[node] + 1) * sizes[chosen] < (threads_on[chosen] + 1) * sizes[node]) chosen = node;
-            }
-            threads_on[chosen] += 1;
+        var placement: Placement = .{ .topology = self, .sizes = self.node_sizes() };
+        for (0..thread_index) |_| _ = placement.next();
+        return placement.next();
+    }
+
+    /// Writes for every search thread the first thread of its group: at most `most` threads of one node, all groups of a node about equally large.
+    pub fn group_threads(self: *const Topology, most: usize, leaders: []usize) void {
+        var placement: Placement = .{ .topology = self, .sizes = self.node_sizes() };
+        for (leaders) |*node| node.* = placement.next();
+
+        var grouped: [MAX_NODES]usize = @splat(0);
+        var newest_leader: [MAX_NODES]usize = undefined;
+        for (leaders, 0..) |*leader, thread| {
+            const node = leader.*;
+            const threads = placement.threads_on[node];
+            const groups = std.math.divCeil(usize, threads, most) catch unreachable;
+            if (grouped[node] * groups % threads < groups) newest_leader[node] = thread;
+            grouped[node] += 1;
+            leader.* = newest_leader[node];
         }
+    }
+};
+
+/// Gives the search threads their nodes, one after the other.
+const Placement = struct {
+    topology: *const Topology,
+    sizes: [MAX_NODES]usize,
+    threads_on: [MAX_NODES]usize = @splat(0),
+
+    fn next(self: *Placement) usize {
+        var chosen: usize = 0;
+        for (1..self.topology.node_count) |node| {
+            // (threads_on[node] + 1) / sizes[node] < (threads_on[chosen] + 1) / sizes[chosen]
+            if ((self.threads_on[node] + 1) * self.sizes[chosen] < (self.threads_on[chosen] + 1) * self.sizes[node]) chosen = node;
+        }
+        self.threads_on[chosen] += 1;
         return chosen;
     }
 };
@@ -132,6 +157,11 @@ pub fn binds_threads(thread_count: usize) bool {
     return binds_on(topology(), thread_count);
 }
 
+/// `Topology.group_threads`; threads that are not bound count as threads of one node.
+pub fn group_threads(threads_are_bound: bool, most: usize, leaders: []usize) void {
+    if (threads_are_bound) topology().group_threads(most, leaders) else Topology.single_node().group_threads(most, leaders);
+}
+
 fn binds_on(topo: *const Topology, thread_count: usize) bool {
     return affinity.supported and policy != .none and topo.needs_binding(thread_count);
 }
@@ -189,6 +219,26 @@ test "numa: only thread counts that one node cannot hold comfortably are bound" 
     try std.testing.expect(one_cpu_per_node.needs_binding(2));
 
     try std.testing.expect(!Topology.single_node().needs_binding(affinity.MAX_CPUS));
+}
+
+fn expect_groups(topo: *const Topology, most: usize, comptime expected: []const usize) !void {
+    var leaders: [expected.len]usize = undefined;
+    topo.group_threads(most, &leaders);
+    try std.testing.expectEqualSlices(usize, expected, &leaders);
+}
+
+test "numa: threads of one node form groups of a limited size, about equally large" {
+    const one_node = Topology.single_node();
+    try expect_groups(&one_node, 4, &.{0});
+    try expect_groups(&one_node, 4, &.{ 0, 0, 0, 0 });
+    try expect_groups(&one_node, 4, &.{ 0, 0, 0, 3, 3 });
+    try expect_groups(&one_node, 4, &.{ 0, 0, 0, 3, 3, 3, 6, 6, 6 });
+    try expect_groups(&try test_topology(&.{ "0-3", "4-7" }), 4, &.{ 0, 1, 0, 1, 0, 1, 0 });
+    try expect_groups(&try test_topology(&.{ "0-3", "4-5" }), 2, &.{ 0, 0, 2, 3, 3, 2 });
+
+    var leaders: [512]usize = undefined;
+    one_node.group_threads(32, &leaders);
+    for (0..512) |thread| try std.testing.expectEqual(thread / 32 * 32, leaders[thread]);
 }
 
 const SysfsNodes = struct {

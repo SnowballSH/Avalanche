@@ -16,6 +16,7 @@ const nnue = @import("nnue.zig");
 const parameters = @import("parameters.zig");
 const strength_model = @import("strength.zig");
 const thread_pool = @import("thread_pool.zig");
+const CorrectionHistory = @import("correction_history.zig").CorrectionHistory;
 
 pub const LINE_ENDING = if (@import("builtin").os.tag == .windows) "\r\n" else "\n";
 
@@ -212,25 +213,6 @@ fn print_line(w: *std.Io.Writer, pos: *const position.Position, line: *const Roo
     }
     w.writeAll(LINE_ENDING) catch {};
     w.flush() catch {};
-}
-
-pub const CORRHIST_SIZE: usize = 16384;
-pub const CORRHIST_GRAIN: i32 = 256;
-pub const CORRHIST_LIMIT: i32 = 32 * CORRHIST_GRAIN;
-const CORRHIST_MAX_BONUS: i32 = CORRHIST_LIMIT / 4;
-const CORRHIST_WEIGHT_SCALE: i32 = 8;
-const PAWN_CORRHIST_WEIGHT: i32 = 8;
-const NONPAWN_CORRHIST_WEIGHT: i32 = 6;
-
-pub fn weighted_correction(pawn: i32, nonpawn_white: i32, nonpawn_black: i32) i32 {
-    return @divTrunc(PAWN_CORRHIST_WEIGHT * pawn + NONPAWN_CORRHIST_WEIGHT * (nonpawn_white + nonpawn_black), CORRHIST_GRAIN * CORRHIST_WEIGHT_SCALE);
-}
-
-pub fn update_correction(entry: *i16, best_score: i32, static_eval: i32, depth: usize) void {
-    const diff = std.math.clamp(best_score - static_eval, -CORRHIST_LIMIT, CORRHIST_LIMIT);
-    const bonus = std.math.clamp(diff * @as(i32, @intCast(depth)), -CORRHIST_MAX_BONUS, CORRHIST_MAX_BONUS);
-    const value: i32 = entry.*;
-    entry.* = @intCast(value + bonus - @divTrunc(value * @as(i32, @intCast(@abs(bonus))), CORRHIST_LIMIT));
 }
 
 const FARTHEST_WINDOW_EDGE: i32 = 5000;
@@ -484,8 +466,9 @@ pub const Searcher = struct {
     counter_moves: [2][64][64]types.Move = undefined,
     move_histories: *align(platform.large_memory.ALIGNMENT) MoveHistories,
     capture_history: [12][64][6]i16 = undefined,
-    pawn_correction: [2][CORRHIST_SIZE]i16 = undefined,
-    nonpawn_correction: [2][2][CORRHIST_SIZE]i16 = undefined,
+    own_corrections: CorrectionHistory = .{},
+    /// The table this thread searches with, which another searcher may own.
+    corrections: CorrectionHistory = .{},
 
     root_board: *position.Position,
     ttable: *tt.TranspositionTable = &tt.GlobalTT,
@@ -534,7 +517,18 @@ pub const Searcher = struct {
             .root_board = board,
         };
         self.hash_history = KeyHistory.init(platform.allocator, position.HISTORY_CAPACITY) catch platform.fatal("out of memory: key history of a searcher", .{});
+        self.own_corrections_for(1);
         self.reset_heuristics(true);
+    }
+
+    fn corrections_of(self: *const Searcher, owner: usize) CorrectionHistory {
+        return if (owner == 0) self.own_corrections else helper(owner - 1).own_corrections;
+    }
+
+    /// Has this searcher own the corrections of `threads` search threads, its own among them, or none.
+    pub fn own_corrections_for(self: *Searcher, threads: usize) void {
+        self.own_corrections.resize(threads);
+        self.corrections = self.own_corrections;
     }
 
     pub fn new() Searcher {
@@ -546,6 +540,7 @@ pub const Searcher = struct {
     pub fn deinit(self: *Searcher) void {
         self.hash_history.deinit(platform.allocator);
         platform.large_memory.destroy(MoveHistories, self.move_histories);
+        self.own_corrections.deinit();
         self.root_board.deinit();
         platform.allocator.destroy(self.root_board);
     }
@@ -554,33 +549,14 @@ pub const Searcher = struct {
         return @as(i16, @intCast(@min(@as(i32, 32767), @max(@as(i32, tt.EVAL_NONE) + 1, value))));
     }
 
-    inline fn pawn_correction_entry(self: *Searcher, pos: *const position.Position, comptime color: types.Color) *i16 {
-        return &self.pawn_correction[@backingInt(color)][@as(usize, @intCast(pos.pawn_hash % CORRHIST_SIZE))];
-    }
-
-    inline fn nonpawn_correction_entry(self: *Searcher, pos: *const position.Position, comptime color: types.Color, comptime key_color: types.Color) *i16 {
-        return &self.nonpawn_correction[@backingInt(color)][@backingInt(key_color)][@as(usize, @intCast(pos.nonpawn_hash[@backingInt(key_color)] % CORRHIST_SIZE))];
-    }
-
     inline fn prefetch_child(self: *const Searcher, pos: *const position.Position, move: types.Move) void {
         const key = pos.prefetch_key_after(move);
         self.ttable.prefetch(key);
         pos.evaluator.nnue_evaluator.prefetch_evaluation(key);
     }
 
-    inline fn prefetch_corrections(self: *Searcher, pos: *const position.Position, comptime color: types.Color) void {
-        @prefetch(self.pawn_correction_entry(pos, color), .{});
-        @prefetch(self.nonpawn_correction_entry(pos, color, .White), .{});
-        @prefetch(self.nonpawn_correction_entry(pos, color, .Black), .{});
-    }
-
     inline fn corrected_eval(self: *Searcher, pos: *const position.Position, comptime color: types.Color, raw_eval: i32) i32 {
-        const correction = weighted_correction(
-            self.pawn_correction_entry(pos, color).*,
-            self.nonpawn_correction_entry(pos, color, .White).*,
-            self.nonpawn_correction_entry(pos, color, .Black).*,
-        );
-        return std.math.clamp(raw_eval + correction, -SCORE_PLY_ADJ + 1, SCORE_PLY_ADJ - 1);
+        return std.math.clamp(raw_eval + self.corrections.correction(pos, color), -SCORE_PLY_ADJ + 1, SCORE_PLY_ADJ - 1);
     }
 
     inline fn continuation_history(self: *const Searcher, ply: u32, piece: types.Piece, move: types.Move, comptime plies_ago: u32) i32 {
@@ -727,8 +703,7 @@ pub const Searcher = struct {
         zero_or_halve(i16, &self.move_histories.continuation, total_reset);
         zero_or_halve(i16, &self.capture_history, total_reset);
         if (total_reset) {
-            @memset(table_entries(i16, &self.pawn_correction), 0);
-            @memset(table_entries(i16, &self.nonpawn_correction), 0);
+            self.own_corrections.clear();
         }
     }
 
@@ -904,12 +879,13 @@ pub const Searcher = struct {
         var previous_iteration_node_cost: u64 = 0;
 
         std.debug.assert(active_helpers <= helper_pool.count());
+        self.own_corrections_for(helper_pool.main_corrections_users);
         for (0..active_helpers) |i| {
             const h = helper(i);
             h.shared.nodes = 0;
             h.shared.tbhits = 0;
             h.age_pending = h.has_searched;
-            h.adopt_root(self, pos);
+            h.adopt_root(self, pos, self.corrections_of(helper_pool.worker(i).corrections_owner));
         }
 
         const limited = self.strength.is_limited();
@@ -1379,12 +1355,13 @@ pub const Searcher = struct {
         }
     }
 
-    pub fn adopt_root(self: *Searcher, main: *const Searcher, pos: *const position.Position) void {
+    pub fn adopt_root(self: *Searcher, main: *const Searcher, pos: *const position.Position, corrections: CorrectionHistory) void {
         self.root_board.copy_game_state(pos);
         self.root_evaluation_pending = true;
         self.hash_history.clear();
         self.hash_history.append_slice(main.hash_history.items) catch unreachable;
         self.ttable = main.ttable;
+        self.corrections = corrections;
         self.root_move_count = main.root_move_count;
         self.root_restricted = main.root_restricted;
         @memcpy(self.root_moves[0..main.root_move_count], main.root_moves[0..main.root_move_count]);
@@ -1443,7 +1420,7 @@ pub const Searcher = struct {
         const is_root = node == NodeType.Root;
         const on_pv: bool = node != NodeType.NonPV;
 
-        self.prefetch_corrections(pos, color);
+        self.corrections.prefetch(pos, color);
 
         const in_check = pos.in_check(color);
 
@@ -2039,9 +2016,7 @@ pub const Searcher = struct {
                 !(best_score >= initial_beta and best_score <= static_eval) and
                 !(best_score <= alpha_to_beat and best_score >= static_eval))
             {
-                update_correction(self.pawn_correction_entry(pos, color), best_score, static_eval, depth);
-                update_correction(self.nonpawn_correction_entry(pos, color, .White), best_score, static_eval, depth);
-                update_correction(self.nonpawn_correction_entry(pos, color, .Black), best_score, static_eval, depth);
+                self.corrections.learn(pos, color, best_score, static_eval, depth);
             }
 
             const tt_flag = if (tb_min != -hce.MateScore and best_score == tb_min)
@@ -2089,7 +2064,7 @@ pub const Searcher = struct {
 
         self.pv_size[self.ply] = 0;
 
-        self.prefetch_corrections(pos, color);
+        self.corrections.prefetch(pos, color);
 
         const in_check = pos.in_check(color);
 

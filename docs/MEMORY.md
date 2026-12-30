@@ -10,7 +10,8 @@ Where the engine's large data lives, which of it is on huge pages, and why.
 | Network weights              | 24.2 MiB             | process, read-only            | the output head only, where the compact rows are used      |
 | Compact feature rows         | 14.3 MiB             | process, read-only            | two or three random rows of 1 KiB and a line of corrections per perspective per node (docs/NNUE.md) |
 | Quiet-move histories         | 1.9 MiB              | each search thread            | continuation 1.1 MiB: a few 1.5 KiB sub-tables per node, chosen by the last moves; by pawn structure 768 KiB: one such sub-table per node; main 64 KiB: random |
-| `Searcher` (other histories) | 444 KiB              | each search thread            | random: corrections 192 KiB, PV 79 KiB                    |
+| Correction histories         | 192 KiB for each of its search threads | a group of up to 32 search threads | three random slots of 12 bytes per node (docs/THREADS.md, "Correction histories") |
+| `Searcher` (other histories) | 252 KiB              | each search thread            | random: PV 79 KiB, counter moves, capture history         |
 | Evaluator storage            | 10 MiB               | each `Position`               | two adjacent 4 KiB accumulator frames per node, by ply, and one random 8-byte entry of the 8 MiB evaluation cache |
 | `Position` with Finny table  | 239 KiB              | each `Position`               | board state every node, one 2 KiB Finny entry per refresh; 102 KiB of it is the undo stack (docs/BOARD.md), one 48-byte entry per ply |
 
@@ -127,6 +128,9 @@ treats as unreachable.
   together, and a compile-time check keeps them within the one page. Against both in the `Searcher`
   on 4 KiB pages, a Neoverse N1 needs 0.47% less time per node (standard error 0.12, same tree).
   Label `search`.
+- **Correction histories** (`correction_history.zig`): one block per group of search threads,
+  allocated and cleared by the thread that owns it. Label `corrections`. A single thread fills only
+  192 KiB of its 2 MiB.
 - **Evaluator storage** (`nnue.zig`): the accumulator frames, their move records and the
   evaluation cache of a `Position` are one block of 9 MiB, rounded up to five huge pages: 1 MiB of
   frames and records, then the cache of 8 MiB. The frames and records are
@@ -211,7 +215,7 @@ absolute counts are not those of a build that also has the later changes.
 
 ## The per-thread data, reviewed for cache and TLB behaviour
 
-`Searcher` is about 444 KiB. What other threads read or write while it searches, `nodes` and
+`Searcher` is about 252 KiB. What other threads read or write while it searches, `nodes` and
 `stop` included, is one nested struct, `Searcher.shared`, on the searcher's first cache line
 (docs/THREADS.md, "Searcher layout"). Zig orders the other fields by alignment, not by use, so the
 remaining scalars the search touches at every node (`ply`, `seldepth`, `time_stop`, the `ttable`
@@ -219,10 +223,9 @@ and `move_histories` pointers) end up on several different 4 KiB pages, with col
 them: 106 KiB of MultiPV `lines` and the root-only `node_spent_table` of 32 KiB. That costs TLB
 entries, not cache: each scalar's line stays in L1.
 
-The tables a thread reads at random, besides the quiet-move histories, are the correction
-histories (`pawn_correction` 64 KiB, `nonpawn_correction` 128 KiB, six lookups per evaluation),
-counter moves (16 KiB), capture history (9 KiB) and the rows of `pv` in use (400 bytes per ply).
-Together about 225 KiB: more than L1, well inside L2, and about 55 pages of 4 KiB.
+The tables of a `Searcher` that a thread reads at random are the counter moves (16 KiB), the
+capture history (9 KiB) and the rows of `pv` in use (400 bytes per ply): 8 pages of 4 KiB and the
+rows. The corrections (192 KiB for a single thread) have a huge page of their own.
 
 The accumulator frames are touched two at a time, and a frame is exactly 4 KiB. The evaluation
 cache is probed at one random entry per move played, fetched before the move is. Both are in the
@@ -230,7 +233,7 @@ evaluator's block, five huge pages on Linux. The Finny table is touched one 2 Ki
 
 ## Not done
 
-- **One block per search thread.** `Searcher` (444 KiB) and a `Position` (239 KiB) would fit a
+- **One block per search thread.** `Searcher` (252 KiB) and a `Position` (239 KiB) would fit a
   huge page of their own next to the quiet-move histories and the evaluator storage. Today they
   come from the C allocator on 4 KiB pages. A block each would cost 2 MiB apiece, since a huge
   page is resident in full once one byte of it is written; packing both into one needs one owner

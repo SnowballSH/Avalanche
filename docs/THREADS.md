@@ -89,6 +89,7 @@ in `Searcher.shared` (`CrossThreadState`).
 | State | Written by | Read by | How often |
 | --- | --- | --- | --- |
 | Transposition table entry | any thread (`set`) | any thread (`get`) | once or twice per node, by design |
+| Correction history entry (`CorrectionHistory`) | the threads of a group, at most 32 | the same threads | three reads per evaluation, three updates per node of the main search at most |
 | `shared.stop` | main thread (helpers'), UCI thread or wasm host (main's) | the owner, every 16 nodes | written twice per job |
 | `shared.nodes` | the owner, every node | main thread | per `info` line; every 1024 main-thread nodes under `go nodes` |
 | `shared.tbhits` | the owner, per tablebase hit | main thread | per `info` line |
@@ -102,8 +103,8 @@ Between jobs, while a helper is parked, the main thread also writes that
 helper's root (game state, hash history, root moves once per search, excluded
 moves per job) and zeroes its counters at the start of a search.
 
-The search writes no global, and a helper never reads another searcher. The
-Syzygy probing code was not part of this audit.
+The search writes no global, and the corrections are all that a helper reads of
+another searcher. The Syzygy probing code was not part of this audit.
 
 ### Stop flag
 
@@ -155,7 +156,7 @@ with 8, 32 and 64 threads before and at 11.5M, 47.1M and 77.6M after (1.45,
 
 ### Searcher layout
 
-`Searcher` is 444 KiB of per-ply stacks and history tables, and Zig is free to
+`Searcher` is 252 KiB of per-ply stacks and history tables, and Zig is free to
 order its fields: today by alignment and, within one alignment, in an order
 that changes whenever a field is added or removed. `CrossThreadState` is a
 nested struct, so its five fields stay together whatever the compiler does
@@ -266,6 +267,45 @@ adopted:
 
 The cost of the table at many threads is the cache and TLB miss of the probe,
 not its concurrency scheme.
+
+### Correction histories
+
+What the search finds the evaluation to miss (docs/SEARCH.md, "Correction
+history") is a fact about the position, not about the thread that found it. So
+the search threads learn it together (`src/engine/correction_history.zig`):
+
+- `numa.group_threads` divides the search threads into groups. Threads of
+  different nodes are never in one group, unless none is bound, and a group has
+  at most `MAX_THREADS_PER_TABLE` (32) threads. The first thread of a group owns
+  the table, which has 16,384 slots for every thread, rounded up to a power of
+  two. The other threads own none.
+- `ThreadPool.resize` tells every helper how large a table it owns, and the
+  helper allocates and clears it itself, so that it is on the node of its group.
+  The main thread does that when a search begins (`own_corrections_for`).
+- Entries are read and written with relaxed atomics, which are plain loads and
+  stores of 16 bits. When two threads update an entry at the same moment one
+  update can be lost. An entry cannot leave its limits: each thread computes the
+  new value from one it has read.
+- One search thread has the table it always had, slot for slot, and searches the
+  same tree.
+
+How far the corrected evaluation is from the main thread's search results, in
+centipawns weighted by depth, over whole games on a two-core Neoverse N1 (the
+shared table of this measurement had the size of one thread's):
+
+| Threads | Not corrected | A table per thread | One table |
+| --- | --- | --- | --- |
+| 1 | 52.0 | 40.9 | 40.8 |
+| 2 | 53.3 | 42.0 | 40.6 |
+| 8 | 54.5 | 43.2 | 39.1 |
+
+What it is worth in games with many threads has not been measured here. Stockfish
+shares its corrections since December 2025 (commit 1a67ccc72) after tests that
+passed with 8, 64 and 256 threads. It later limited the threads per table on CPUs
+whose cores do not all share one third-level cache (b4d4eecfb), because lines
+that many cores write travel between the caches: its search ran 25% faster for
+it on a CPU with 128 cores. The limit of 32 threads is taken from there. Which
+cores share a cache is not looked at here.
 
 ### Smaller items
 

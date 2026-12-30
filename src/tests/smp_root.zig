@@ -3,6 +3,7 @@ const platform = @import("../platform.zig");
 const types = @import("../chess/types.zig");
 const position = @import("../chess/position.zig");
 const search = @import("../engine/search.zig");
+const correction_history = @import("../engine/correction_history.zig");
 const tt = @import("../engine/tt.zig");
 const support = @import("support.zig");
 const expect = std.testing.expect;
@@ -104,14 +105,14 @@ test "smp root: helper sees a repetition from before the root" {
         try main.hash_history.append(pos.hash);
     }
 
-    helper.adopt_root(&main, pos);
+    helper.adopt_root(&main, pos, main.corrections);
     helper.root_board.rebuild_evaluation();
     try expect(!helper.is_draw(helper.root_board, false));
 
     _ = try support.play_uci(pos, "f6g8");
     try main.hash_history.append(pos.hash);
 
-    helper.adopt_root(&main, pos);
+    helper.adopt_root(&main, pos, main.corrections);
     helper.root_board.rebuild_evaluation();
     try expectEqual(main.hash_history.items.len, helper.hash_history.items.len);
     try expect(helper.is_draw(helper.root_board, false));
@@ -160,9 +161,37 @@ test "smp root: multi-threaded search returns legal moves and helpers end on the
             try expectEqual(s.hash_history.items.len, h.hash_history.items.len);
             try expectEqual(@as(u16, 0), h.root_board.evaluator.nnue_evaluator.depth);
             try expect_matches_fresh(h.root_board);
+            try expectEqual(s.corrections.slots.ptr, h.corrections.slots.ptr);
         }
+        try expectEqual(4 * correction_history.SLOTS_PER_THREAD, s.own_corrections.slots.len);
     }
     try expect(helper_nodes > 0);
+}
+
+test "smp root: every group of threads searches with the corrections of its first thread" {
+    if (comptime !platform.has_threads) return error.SkipZigTest;
+    support.init_engine();
+
+    const second_group = 17;
+    search.set_helper_count(correction_history.MAX_THREADS_PER_TABLE);
+    defer search.set_helper_count(0);
+
+    const pos = try support.new_position();
+    defer support.destroy_position(pos);
+    var s = search.Searcher.new();
+    defer s.deinit();
+    s.force_thinking = true;
+    s.silent_output = true;
+    try enter_root(&s, pos, ROOT_CASES[0]);
+    _ = s.iterative_deepening(pos, .White, 3);
+
+    const owned_by_second = search.helper_pool.worker(second_group - 1).searcher.own_corrections.slots;
+    try expect(owned_by_second.ptr != s.own_corrections.slots.ptr);
+    for (0..search.helper_count()) |i| {
+        const expected = if (i + 1 < second_group) s.own_corrections.slots else owned_by_second;
+        try expectEqual(expected.ptr, search.helper_pool.worker(i).searcher.corrections.slots.ptr);
+        try expectEqual(expected.len, search.helper_pool.worker(i).searcher.corrections.slots.len);
+    }
 }
 
 test "smp root: the node budget is compared with the nodes of every thread" {

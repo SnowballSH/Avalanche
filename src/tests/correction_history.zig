@@ -3,7 +3,7 @@ const types = @import("../chess/types.zig");
 const position = @import("../chess/position.zig");
 const utils = @import("../chess/utils.zig");
 const hce = @import("../engine/hce.zig");
-const search = @import("../engine/search.zig");
+const correction_history = @import("../engine/correction_history.zig");
 const support = @import("support.zig");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -140,24 +140,24 @@ test "non-pawn key: tracks only its own color's pieces" {
 test "correction history: gravity keeps entries within the limit" {
     var entry: i16 = 0;
     for (0..1000) |_| {
-        search.update_correction(&entry, hce.MateScore, -hce.MateScore, 255);
-        try expect(entry <= search.CORRHIST_LIMIT);
+        correction_history.update(&entry, hce.MateScore, -hce.MateScore, 255);
+        try expect(entry <= correction_history.LIMIT);
     }
-    try expectEqual(@as(i16, search.CORRHIST_LIMIT), entry);
+    try expectEqual(@as(i16, correction_history.LIMIT), entry);
 
     for (0..1000) |_| {
-        search.update_correction(&entry, -hce.MateScore, hce.MateScore, 255);
-        try expect(entry >= -search.CORRHIST_LIMIT);
+        correction_history.update(&entry, -hce.MateScore, hce.MateScore, 255);
+        try expect(entry >= -correction_history.LIMIT);
     }
-    try expectEqual(@as(i16, -search.CORRHIST_LIMIT), entry);
+    try expectEqual(@as(i16, -correction_history.LIMIT), entry);
 
     var prng = utils.PRNG.new(0xC0_44_EC_71_0B);
     for (0..100000) |_| {
         const r = prng.rand64();
         const diff: i32 = @as(i32, @intCast(r % 4001)) - 2000;
         const depth: usize = @intCast((r >> 32) % 64 + 1);
-        search.update_correction(&entry, diff, 0, depth);
-        try expect(entry <= search.CORRHIST_LIMIT and entry >= -search.CORRHIST_LIMIT);
+        correction_history.update(&entry, diff, 0, depth);
+        try expect(entry <= correction_history.LIMIT and entry >= -correction_history.LIMIT);
     }
 }
 
@@ -168,10 +168,37 @@ test "correction history: a consistent error converges instead of saturating" {
     const raw_eval: i32 = 40;
     const true_value: i32 = 50;
     for (0..1000) |_| {
-        const corrected = raw_eval + search.weighted_correction(pawn, nonpawn_white, nonpawn_black);
-        search.update_correction(&pawn, true_value, corrected, 8);
-        search.update_correction(&nonpawn_white, true_value, corrected, 8);
-        search.update_correction(&nonpawn_black, true_value, corrected, 8);
+        const corrected = raw_eval + correction_history.weighted_correction(pawn, nonpawn_white, nonpawn_black);
+        correction_history.update(&pawn, true_value, corrected, 8);
+        correction_history.update(&nonpawn_white, true_value, corrected, 8);
+        correction_history.update(&nonpawn_black, true_value, corrected, 8);
     }
-    try expectEqual(true_value, raw_eval + search.weighted_correction(pawn, nonpawn_white, nonpawn_black));
+    try expectEqual(true_value, raw_eval + correction_history.weighted_correction(pawn, nonpawn_white, nonpawn_black));
+}
+
+test "correction history: every key has a slot of its own up to the size of the table, which grows with the threads" {
+    const pos = try support.position_at(types.KIWIPETE_FEN);
+    defer support.destroy_position(pos);
+
+    var corrections: correction_history.CorrectionHistory = .{};
+    defer corrections.deinit();
+    for ([_]usize{ 1, 2, 3, 8, 32 }, [_]usize{ 1, 2, 4, 8, 32 }) |threads, tables| {
+        corrections.resize(threads);
+        const size = tables * correction_history.SLOTS_PER_THREAD;
+        try expectEqual(size, corrections.slots.len);
+        pos.pawn_hash = 5 * size + size - 1;
+        try expectEqual(&corrections.slots[size - 1].pawn[1], corrections.pawn_entry(pos, .Black));
+        pos.nonpawn_hash = .{ 7 * size, 7 * size + 1 };
+        try expectEqual(&corrections.slots[0].nonpawn[1][0], corrections.nonpawn_entry(pos, .Black, .White));
+        try expectEqual(&corrections.slots[1].nonpawn[1][1], corrections.nonpawn_entry(pos, .Black, .Black));
+
+        try expectEqual(@as(i32, 0), corrections.correction(pos, .Black));
+        corrections.learn(pos, .Black, 100, 0, 20);
+        try expect(corrections.correction(pos, .Black) > 0);
+        try expectEqual(@as(i32, 0), corrections.correction(pos, .White));
+        corrections.resize(threads);
+        try expect(corrections.correction(pos, .Black) > 0);
+    }
+    corrections.resize(0);
+    try expectEqual(@as(usize, 0), corrections.slots.len);
 }

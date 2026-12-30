@@ -6,6 +6,7 @@ const types = @import("../chess/types.zig");
 const numa = @import("numa.zig");
 const hce = @import("hce.zig");
 const search = @import("search.zig");
+const correction_history = @import("correction_history.zig");
 const Searcher = search.Searcher;
 
 pub const SearchJob = struct {
@@ -18,6 +19,7 @@ pub const SearchJob = struct {
 
 const Job = union(enum) {
     reset_heuristics,
+    own_corrections_for: usize,
     search: SearchJob,
     quit,
 };
@@ -29,6 +31,8 @@ pub const Worker = struct {
     helper_index: usize,
     search_thread_count: usize,
     searcher: *Searcher = undefined,
+    /// The search thread, 0 for the main one, whose searcher owns the corrections this one uses.
+    corrections_owner: usize = 0,
     thread: std.Thread = undefined,
 
     fn submit(self: *Worker, job: Job) void {
@@ -62,6 +66,7 @@ pub const Worker = struct {
         while (true) {
             switch (self.take_job()) {
                 .reset_heuristics => self.searcher.new_game(),
+                .own_corrections_for => |threads| self.searcher.own_corrections_for(threads),
                 .search => |job| self.searcher.start_helper(job.color, job.mode, job.depth, job.alpha, job.beta),
                 .quit => {
                     self.searcher.deinit();
@@ -77,6 +82,8 @@ pub const Worker = struct {
 pub const ThreadPool = struct {
     workers: std.ArrayList(*Worker) = .empty,
     helpers_bound: bool = false,
+    /// Search threads, the main one among them, that use the main searcher's corrections.
+    main_corrections_users: usize = 1,
 
     pub fn count(self: *const ThreadPool) usize {
         return self.workers.items.len;
@@ -105,6 +112,20 @@ pub const ThreadPool = struct {
             self.workers.appendAssumeCapacity(w);
         }
         for (self.workers.items[old_len..]) |w| w.wait_idle();
+        self.share_corrections();
+    }
+
+    /// Every owner takes its table on its own thread, so that the memory is on the node of those who use it.
+    fn share_corrections(self: *ThreadPool) void {
+        var owner_buf: [search.MAX_SEARCH_THREADS]usize = undefined;
+        const owners = owner_buf[0 .. self.count() + 1];
+        numa.group_threads(self.helpers_bound, correction_history.MAX_THREADS_PER_TABLE, owners);
+        self.main_corrections_users = std.mem.countScalar(usize, owners, 0);
+        for (self.workers.items, owners[1..], 1..) |w, owner, thread| {
+            w.corrections_owner = owner;
+            w.submit(.{ .own_corrections_for = std.mem.countScalar(usize, owners, thread) });
+        }
+        self.wait_all();
     }
 
     fn release_down_to(self: *ThreadPool, target: usize) void {
