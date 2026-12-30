@@ -127,8 +127,8 @@ exchange evaluation: another -1.5% (se 0.25), although some fetches are for move
 pruned. The same step in `quiescence_search`, and fetching for the hash move before the moves are
 generated, showed nothing (-0.5% and -0.3%, se 0.5) and were left out.
 
-**Lazy updates.** `push` (first thing in `play_move`) opens a frame, `toggle`, `move` and `capture`
-record the piece changes in it, and `commit` closes it; for a king move it compares the bucket and
+**Lazy updates.** `push` (first thing in `play_move`) opens a frame, `record` notes the piece changes
+in it, and `commit` closes it; for a king move it compares the bucket and
 mirror side of the king's old and new square and marks that perspective for a rebuild if they
 differ. `commit` then looks the new position up in the evaluation cache. If its evaluation is
 there, the frame is left as a record: nothing is computed, and nothing will be unless a
