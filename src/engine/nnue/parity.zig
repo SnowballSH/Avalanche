@@ -544,7 +544,7 @@ fn run_speed(out: *std.Io.Writer) !u8 {
         sample.* = .{ .white = undefined, .black = undefined, .bucket = output_bucket(pos) };
         accumulate(&weights.MODEL.layer_1, &weights.MODEL.layer_1_bias, pos, types.Color.White, &sample.white);
         accumulate(&weights.MODEL.layer_1, &weights.MODEL.layer_1_bias, pos, types.Color.Black, &sample.black);
-        @import("relations.zig").reference(pos, &weights.MODEL.relations, &sample.white, &sample.black);
+        if (arch.relation_count != 0) @import("relations.zig").reference(pos, &weights.MODEL.relations, &sample.white, &sample.black);
     }
 
     var checksum: u64 = 0;
