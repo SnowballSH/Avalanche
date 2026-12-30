@@ -210,8 +210,9 @@ pub inline fn distance_eval(pos: *position.Position, comptime white_winning: boo
 
 pub const EvalMode = enum { scaled, raw };
 
-/// 1024ths of the network's output that the search sees. See docs/SEARCH.md, "Evaluation scale".
 const MAX_PHASE: i32 = 24;
+
+/// 1024ths of the network's output that the search sees. See docs/SEARCH.md, "Evaluation scale".
 const EVAL_SCALE: i32 = 860;
 
 /// 1024ths of the network's output in the evaluations of a build with its default options, before the fifty-move counter.

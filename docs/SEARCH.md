@@ -312,10 +312,10 @@
   alpha, are lessons. `quiet_bonus` grows by `QuietBonusMultiplier` for every
   ply of depth up to `QuietBonusMax`. The moves tried before the refutation lose
   `QuietMalusPercent` of what it gains (`credit_quiets`); an unanswered move
-  gains (`credit_unanswered_move`). The main and the pawn history take a larger
-  share of a lesson than the continuation histories
-  (`MainHistoryPercent`, `PawnHistoryPercent`, `UnansweredMainPercent`,
-  `UnansweredPawnPercent`).
+  gains (`credit_unanswered_move`). The continuation histories take the lesson as
+  it is. The main history takes 140% of it, 200% for an unanswered move, and the
+  pawn history 143%, but only 72% for an unanswered move (`MainHistoryPercent`,
+  `UnansweredMainPercent`, `PawnHistoryPercent`, `UnansweredPawnPercent`).
 - The bonuses are about twice those of 5.0.0. They were fitted, not tuned by
   games: every read and every update of the tables was logged in 40 searches of
   250,000 nodes, the log was replayed with other rules, and a rule was scored by
@@ -549,11 +549,13 @@ one or two moves, so nothing is computed before the search asks for a move that 
   the end. The best move is then the maximum of a list of integers, which takes one vector
   instruction for every four moves (eight with AVX2, sixteen with AVX-512), and of equal scores the
   first slot wins without a further rule.
-- Nothing is read back with a wider load than it was just written with. A processor can hand a store
-  that is still under way only to a load it covers, and any other load waits until the store has
-  reached the cache. So the scoring loops return the greatest key they wrote, and the list is not
+- The keys are not read back at once with a wider load than they were written with. A processor can
+  hand a store that is still under way only to a load it covers, and any other load waits until the
+  store has reached the cache. So the scoring loops return the greatest key they wrote, and the list is not
   searched again at once; the picker's context (`SearchContext.set`) is filled in place, not returned
   and copied; and two moves change places as whole moves (`std.mem.swap` does it byte by byte).
+  Two such loads are left: the one after a capture has been found to lose an exchange and got its new
+  key, and the search for the hash move in a list just generated.
 - In quiescence search the picker is given the stricter of `MovepickSEEMargin` and `QSSEEMargin`.
   A capture outside check that fails `QSSEEMargin` is not searched there, so one evaluation decides
   both. It used to be two, 1.2M of 8.7M evaluations. The hash move and an en passant capture are the
@@ -599,7 +601,7 @@ Older findings that still hold:
 - The fixed-capacity list instead of an allocator-backed one: +2.4% nodes per second on a Zen 4
   server CPU.
 - The scorer reads the ply, the killers, the previous moves and the base of each continuation table
-  once per node (`SearchContext.at`). The compiler cannot prove that storing a score leaves the
+  once per node (`SearchContext.set`). The compiler cannot prove that storing a score leaves the
   searcher untouched and read them again for every move: 3.2% more instructions in `bench`.
 - Counting the unpicked captures and promotions instead of rescanning the unpicked moves at a skipped
   move: two counters kept up to date for every scored and every picked move execute more than those

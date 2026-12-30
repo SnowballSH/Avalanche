@@ -16,8 +16,10 @@ enemy pieces attacking the king of the side to move, and the keys (`hash`, `pawn
   castling keys are collected into one value that is XORed into `hash` at the end.
 - `undo_move` copies the saved keys back instead of recomputing them, so it does no Zobrist
   lookup and no pawn/non-pawn selection. Its board edits are `place`, `lift` and `relocate` with
-  `keyed = false`; `play_move` makes the same edits keyed, except that it plays a plain capture
-  in one step (`move_piece`) where `undo_move` takes it back as a `relocate` and a `place`.
+  the `Change` `.undo`, which leaves the keys and the network alone. `play_move` makes the same
+  edits with `.play`, except that it plays a plain capture in one step (`play_capture`) where
+  `undo_move` takes it back as a `relocate` and a `place`. The third `Change`, `.edit`, is for
+  setting up a position: it updates the keys and marks the accumulators stale.
 - The quiet move and the plain capture are tested first; the other flags go through a switch.
   A jump table over all sixteen flags was mispredicted on undo.
 - An entry is 48 bytes and the stack `HISTORY_CAPACITY` (2176) entries, 102 KiB where the packed
@@ -35,13 +37,13 @@ enemy pieces attacking the king of the side to move, and the keys (`hash`, `pawn
 bitboards, repeated by `in_check`, both move generators, every exchange evaluation and the
 upcoming-repetition test.
 
-The occupancy has no slot for "no piece", so two edits have a precondition: `place` must be
-given a piece, and the square `relocate` moves from must hold one. Both are `std.debug.assert`s:
-Debug and ReleaseSafe builds stop there, and in ReleaseFast the condition is handed to the
-optimiser as a fact, so breaking it is undefined behaviour. No caller moves from an empty
-square; `move_piece` and `move_piece_quiet` are private to `Position`.
+The occupancy has no slot for "no piece", so every edit has a precondition: `place` must be given a
+piece, the square that `lift` empties or `relocate` moves from must hold one, and `play_capture`
+needs one on both squares. All are `std.debug.assert`s: Debug and ReleaseSafe builds stop there, and
+in ReleaseFast the condition is handed to the optimiser as a fact, so breaking it is undefined
+behaviour. No caller edits an empty square; the four are private to `Position`.
 `relocate` also expects the square it moves to to be empty, which nothing checks: a capture goes
-through `move_piece`, or lifts the captured piece first.
+through `play_capture`, or lifts the captured piece first.
 
 ## FEN
 
