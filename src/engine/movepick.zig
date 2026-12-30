@@ -55,9 +55,11 @@ const Key = packed struct(i32) {
     }
 };
 
-const UNSCORED_KEYS: [types.MoveList.CAPACITY]i32 = blk: {
-    var keys: [types.MoveList.CAPACITY]i32 = undefined;
-    for (&keys, 0..) |*key, slot| key.* = Key.of(UNSCORED, slot);
+/// The keys past the last move of a list, up to the end of the last block read, are as low as those of unscored moves.
+const KEYS_CAPACITY = types.MoveList.CAPACITY + 2 * MAX_BLOCK_LEN;
+const UNSCORED_KEYS: [KEYS_CAPACITY]i32 = blk: {
+    var keys: [KEYS_CAPACITY]i32 = @splat(Key.LEAST);
+    for (keys[0..types.MoveList.CAPACITY], 0..) |*key, slot| key.* = Key.of(UNSCORED, slot);
     break :blk keys;
 };
 
@@ -82,12 +84,12 @@ pub fn PickerOver(comptime Context: type, comptime block_len: usize) type {
 
         context: Context,
         moves: []types.Move,
-        keys: [types.MoveList.CAPACITY + block_len - 1]i32,
+        keys: [KEYS_CAPACITY]i32,
         scored: Scored,
         picked: usize,
 
-        pub fn init(self: *Self, context: Context, list: *types.MoveList) void {
-            self.context = context;
+        /// `context` is filled in place before this, not passed and copied (docs/SEARCH.md, "Move picking").
+        pub fn init(self: *Self, list: *types.MoveList) void {
             self.moves = list.mutable_items();
             self.scored = .nothing;
             self.picked = 0;
@@ -100,8 +102,10 @@ pub fn PickerOver(comptime Context: type, comptime block_len: usize) type {
             if (step == 0) {
                 if (self.slot_of_hash_move()) |slot| {
                     self.keys[0] = Key.of(SORT_HASH, 0);
-                    std.mem.swap(types.Move, &self.moves[0], &self.moves[slot]);
-                    return self.moves[0];
+                    const move = self.moves[slot];
+                    self.moves[slot] = self.moves[0];
+                    self.moves[0] = move;
+                    return move;
                 }
             }
             return self.pick_best(step);
@@ -126,18 +130,18 @@ pub fn PickerOver(comptime Context: type, comptime block_len: usize) type {
         }
 
         fn pick_best(self: *Self, step: usize) types.Move {
-            if (self.scored == .nothing) self.score_all_but_quiets(step);
+            var key = if (self.scored == .nothing) self.score_all_but_quiets(step) else self.greatest_key(step);
             while (true) {
-                const key = self.greatest_key(step);
                 const slot = Key.slot_of(key);
                 const score = Key.score_of(key);
                 if (score < SORT_COUNTER_MOVE and self.scored == .all_but_quiets) {
-                    self.score_quiets(step);
+                    key = @max(key, self.score_quiets(step));
                     continue;
                 }
                 const move = self.moves[slot];
                 if (score >= SORT_WINNING_CAPTURE_FLOOR and move.is_capture() and !self.context.exchange_wins(move)) {
                     self.keys[slot] = Key.of(losing_score(score), slot);
+                    key = self.greatest_key(step);
                     continue;
                 }
                 self.moves[slot] = self.moves[step];
@@ -161,9 +165,13 @@ pub fn PickerOver(comptime Context: type, comptime block_len: usize) type {
             return @min(winning_score - (SORT_WINNING_CAPTURE - SORT_LOSING_CAPTURE), SORT_WINNING_CAPTURE_FLOOR - 1);
         }
 
-        fn score_all_but_quiets(self: *Self, first: usize) void {
-            @memcpy(self.keys[first..self.moves.len], UNSCORED_KEYS[first..self.moves.len]);
-            @memset(self.keys[self.moves.len..][0 .. block_len - 1], Key.LEAST);
+        /// Both scoring functions return the greatest key they write. To read it back at once would wait for the stores.
+        fn score_all_but_quiets(self: *Self, first: usize) i32 {
+            var unscored = first;
+            while (unscored < self.moves.len + block_len - 1) : (unscored += block_len) {
+                self.keys[unscored..][0..block_len].* = UNSCORED_KEYS[unscored..][0..block_len].*;
+            }
+            var greatest = Key.LEAST;
             // The whole array of the list, so that the last block can be read past the last move.
             const encoded: *const [types.MoveList.CAPACITY]u16 = @ptrCast(self.moves.ptr);
             var quiets = self.moves.len - first;
@@ -175,10 +183,13 @@ pub fn PickerOver(comptime Context: type, comptime block_len: usize) type {
                 quiets -= @popCount(special);
                 while (special != 0) : (special &= special - 1) {
                     const slot = start + @ctz(special);
-                    self.keys[slot] = Key.of(self.context.score(self.moves[slot]), slot);
+                    const key = Key.of(self.context.score(self.moves[slot]), slot);
+                    self.keys[slot] = key;
+                    greatest = @max(greatest, key);
                 }
             }
             self.scored = if (quiets == 0) .everything else .all_but_quiets;
+            return greatest;
         }
 
         inline fn slots_below(end: usize, start: usize) MoveMask {
@@ -186,11 +197,15 @@ pub fn PickerOver(comptime Context: type, comptime block_len: usize) type {
             return if (count >= MOVE_BLOCK_LEN) std.math.maxInt(MoveMask) else (@as(MoveMask, 1) << @intCast(count)) - 1;
         }
 
-        fn score_quiets(self: *Self, first: usize) void {
+        fn score_quiets(self: *Self, first: usize) i32 {
             self.scored = .everything;
+            var greatest = Key.LEAST;
             for (self.moves[first..], self.keys[first..self.moves.len], first..) |move, *key, slot| {
-                if (Key.score_of(key.*) == UNSCORED) key.* = Key.of(self.context.quiet_score(move), slot);
+                if (Key.score_of(key.*) != UNSCORED) continue;
+                key.* = Key.of(self.context.quiet_score(move), slot);
+                greatest = @max(greatest, key.*);
             }
+            return greatest;
         }
     };
 }
@@ -211,24 +226,15 @@ const SearchContext = struct {
     counter_move: types.Move,
     history: *const search.QuietHistory,
     pawn_history: *const search.PieceToHistory,
-    check_squares: position.Position.CheckSquares,
+    check_squares: *const position.Position.CheckSquares,
     exchange_margin: i32,
     continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable,
     continuation_weights: [search.CONTINUATION_PLIES_AGO.len]i32,
 
-    pub fn at(searcher: *search.Searcher, pos: *position.Position, hashmove: types.Move, check_squares: position.Position.CheckSquares, exchange_margin: i32, without_continuation_history: bool) Self {
+    pub fn set(self: *Self, searcher: *search.Searcher, pos: *position.Position, hashmove: types.Move, check_squares: *const position.Position.CheckSquares, exchange_margin: i32, without_continuation_history: bool) void {
         const ply = searcher.ply;
-        var continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable = @splat(null);
-        if (!without_continuation_history) {
-            for (search.CONTINUATION_PLIES_AGO, &continuations) |plies_ago, *table| {
-                if (ply < plies_ago + 1) continue;
-                const prev = searcher.move_history[ply - plies_ago - 1];
-                if (prev.to_u16() == 0) continue;
-                table.* = &searcher.move_histories.continuation[searcher.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to];
-            }
-        }
         const last = if (ply > 0) searcher.move_history[ply - 1] else types.Move.empty();
-        return .{
+        self.* = .{
             .searcher = searcher,
             .pos = pos,
             .hashmove = hashmove,
@@ -239,9 +245,16 @@ const SearchContext = struct {
             .pawn_history = searcher.pawn_history_of(pos),
             .check_squares = check_squares,
             .exchange_margin = exchange_margin,
-            .continuations = continuations,
+            .continuations = @splat(null),
             .continuation_weights = .{ parameters.ContHistWeight1, parameters.ContHistWeight2, parameters.ContHistWeight4 },
         };
+        if (without_continuation_history) return;
+        for (search.CONTINUATION_PLIES_AGO, &self.continuations) |plies_ago, *table| {
+            if (ply < plies_ago + 1) continue;
+            const prev = searcher.move_history[ply - plies_ago - 1];
+            if (prev.to_u16() == 0) continue;
+            table.* = &searcher.move_histories.continuation[searcher.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to];
+        }
     }
 
     pub inline fn hash_move(self: *const Self) types.Move {
@@ -293,7 +306,7 @@ const SearchContext = struct {
             const table = continuation orelse continue;
             result += @divTrunc(@as(i32, table[piece][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
         }
-        if (search.attacks_king(&self.check_squares, pos.mailbox[move.from], move) and see.see_threshold(pos, move, 0)) result += parameters.SafeCheckBonus;
+        if (search.attacks_king(self.check_squares, pos.mailbox[move.from], move) and see.see_threshold(pos, move, 0)) result += parameters.SafeCheckBonus;
         return result;
     }
 

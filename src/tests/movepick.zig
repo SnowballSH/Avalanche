@@ -187,7 +187,8 @@ fn expect_best_first(comptime Picker: type, random: std.Random, script: *Script,
     var list = script.list(len);
     var picker: Picker = undefined;
     @memset(&picker.keys, std.math.maxInt(i32));
-    picker.init(.{ .script = script }, &list);
+    picker.context = .{ .script = script };
+    picker.init(&list);
     const is_hash_move_listed = std.mem.findScalar(u16, @ptrCast(script.moves[0..len]), script.hash_move.to_u16()) != null;
 
     var is_picked: [CAPACITY]bool = @splat(false);
@@ -241,7 +242,8 @@ const RandomBoard = struct {
 fn search_with_pruned_quiets(comptime Picker: type, script: *Script, len: usize, late_quiets: search.LateQuiets, prune_after: usize, may_leave: bool, searched: *Searched) bool {
     var list = script.list(len);
     var picker: Picker = undefined;
-    picker.init(.{ .script = script }, &list);
+    picker.context = .{ .script = script };
+    picker.init(&list);
     while (picker.next()) |move| {
         const index = picker.index();
         if (index > prune_after and late_quiets.skips(move)) {
@@ -268,7 +270,8 @@ fn expect_quiet_pruning_exit_is_exact(comptime Picker: type, random: std.Random,
 fn search_without_losing_captures(comptime Picker: type, script: *Script, len: usize, may_leave: bool, searched: *Searched) bool {
     var list = script.list(len);
     var picker: Picker = undefined;
-    picker.init(.{ .script = script }, &list);
+    picker.context = .{ .script = script };
+    picker.init(&list);
     while (picker.next()) |move| {
         if (move.is_capture() and !picker.current_is_winning_capture()) {
             if (may_leave and search.only_captures(picker.unpicked())) return picker.unpicked().len > 0;
@@ -312,7 +315,8 @@ test "move picker: of equal moves the first in the list is picked" {
     }
     var list = script.list(len);
     var picker: ScriptedPicker(4) = undefined;
-    picker.init(.{ .script = &script }, &list);
+    picker.context = .{ .script = &script };
+    picker.init(&list);
 
     for (0..len) |id| try std.testing.expectEqual(script.moves[id].to_u16(), picker.next().?.to_u16());
 }
@@ -325,7 +329,9 @@ test "move picker: plain quiet moves are the ones that are no capture, no promot
         f.searcher.killer[0] = favourites[0..2].*;
         var moves = f.pos.legal_moves();
         var picker: movepick.MovePicker = undefined;
-        picker.init(.at(f.searcher, f.pos, types.Move.empty(), @splat(0), parameters.MovepickSEEMargin, false), &moves);
+        const no_checks: position.Position.CheckSquares = @splat(0);
+        picker.context.set(f.searcher, f.pos, types.Move.empty(), &no_checks, parameters.MovepickSEEMargin, false);
+        picker.init(&moves);
         picker.context.counter_move = favourites[2];
 
         var block: [movepick.MOVE_BLOCK_LEN]u16 = @splat(0);
@@ -349,7 +355,9 @@ test "move order: quiet moves are ordered by what the search of the capture befo
     var moves = f.pos.legal_moves();
     const threatened = f.pos.threatened;
     var picker: movepick.MovePicker = undefined;
-    picker.init(.at(f.searcher, f.pos, types.Move.empty(), f.pos.check_squares(.White), parameters.MovepickSEEMargin, false), &moves);
+    const check_squares = f.pos.check_squares(.White);
+    picker.context.set(f.searcher, f.pos, types.Move.empty(), &check_squares, parameters.MovepickSEEMargin, false);
+    picker.init(&moves);
     try std.testing.expectEqual(capture.to_u16(), picker.next().?.to_u16());
 
     support.play(f.pos, capture);
@@ -479,6 +487,7 @@ fn first_pick(f: *support.SearchFixture) types.Move {
     const check_squares = switch (f.pos.turn) {
         inline else => |turn| f.pos.check_squares(turn),
     };
-    picker.init(.at(f.searcher, f.pos, types.Move.empty(), check_squares, parameters.MovepickSEEMargin, false), &moves);
+    picker.context.set(f.searcher, f.pos, types.Move.empty(), &check_squares, parameters.MovepickSEEMargin, false);
+    picker.init(&moves);
     return picker.next().?;
 }

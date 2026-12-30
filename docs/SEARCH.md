@@ -549,6 +549,11 @@ one or two moves, so nothing is computed before the search asks for a move that 
   the end. The best move is then the maximum of a list of integers, which takes one vector
   instruction for every four moves (eight with AVX2, sixteen with AVX-512), and of equal scores the
   first slot wins without a further rule.
+- Nothing is read back with a wider load than it was just written with. A processor can hand a store
+  that is still under way only to a load it covers, and any other load waits until the store has
+  reached the cache. So the scoring loops return the greatest key they wrote, and the list is not
+  searched again at once; the picker's context (`SearchContext.set`) is filled in place, not returned
+  and copied; and two moves change places as whole moves (`std.mem.swap` does it byte by byte).
 - In quiescence search the picker is given the stricter of `MovepickSEEMargin` and `QSSEEMargin`.
   A capture outside check that fails `QSSEEMargin` is not searched there, so one evaluation decides
   both. It used to be two, 1.2M of 8.7M evaluations. The hash move and an en passant capture are the
@@ -580,6 +585,8 @@ compared one by one (the trees differ, hence the wide errors):
 |---|---|
 | hash move first, late scores, one key per move | +6.8% (standard error 1.8) |
 | and one exchange margin and one set of entry checks in quiescence search | +8.7% (1.8) |
+
+Not waiting for stores is +1.0% (0.2) more, with the same tree.
 
 At equal nodes the late scores of the quiet moves are worth +1.9 Elo (standard error 3.6, 2,240 games
 at 40,000 nodes a move), so they cost no strength.

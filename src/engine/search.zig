@@ -1743,7 +1743,8 @@ pub const Searcher = struct {
 
         var picker: movepick.MovePicker = undefined;
         const check_squares = pos.check_squares(color);
-        picker.init(.at(self, pos, hashmove, check_squares, parameters.MovepickSEEMargin, is_null_or_singular), &movelist);
+        picker.context.set(self, pos, hashmove, &check_squares, parameters.MovepickSEEMargin, is_null_or_singular);
+        picker.init(&movelist);
 
         var best_move = types.Move.empty();
         best_score = -hce.MateScore + @as(i32, @intCast(self.ply));
@@ -2171,7 +2172,8 @@ pub const Searcher = struct {
         var picker: movepick.MovePicker = undefined;
         const check_squares: position.Position.CheckSquares = if (in_check) pos.check_squares(color) else @splat(0);
         const exchange_margin = if (in_check) parameters.MovepickSEEMargin else @min(parameters.MovepickSEEMargin, parameters.QSSEEMargin);
-        picker.init(.at(self, pos, hashmove, check_squares, exchange_margin, false), &movelist);
+        picker.context.set(self, pos, hashmove, &check_squares, exchange_margin, false);
+        picker.init(&movelist);
 
         while (picker.next()) |move| {
             const is_capture = move.is_capture();
