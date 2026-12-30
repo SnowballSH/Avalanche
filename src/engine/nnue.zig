@@ -276,6 +276,16 @@ const FrameState = struct {
             self.sub_count += 1;
         }
     }
+
+    fn play(self: *const FrameState, board: *relations.Board) void {
+        for (self.subs[0..self.sub_count]) |feature| board.take(feature.piece, feature.square);
+        for (self.adds[0..self.add_count]) |feature| board.put(feature.piece, feature.square);
+    }
+
+    fn take_back(self: *const FrameState, board: *relations.Board) void {
+        for (self.adds[0..self.add_count]) |feature| board.take(feature.piece, feature.square);
+        for (self.subs[0..self.sub_count]) |feature| board.put(feature.piece, feature.square);
+    }
 };
 
 const FrameStack = struct {
@@ -547,6 +557,30 @@ pub const NNUE = struct {
         refresh_rows(&entry.acc, self.current().perspective(perspective), adds[0..add_n], subs[0..sub_n]);
     }
 
+    /// Computes the relation sums of this position and of every position below it back to the nearest one that has them.
+    /// Check nodes and eval-cache hits leave such gaps. Without the sums in between, every later leaf would cross the gap again.
+    fn relate(self: *NNUE, pos: *const position.Position) void {
+        const storage = self.storage.?;
+        const states = &storage.stack.states;
+        const frames = &storage.auxiliary.frames;
+        var board: relations.Board = .of(pos);
+        var frame: usize = self.depth;
+        while (frame > 0 and states[frame - 1].relation_source == null) : (frame -= 1) states[frame].take_back(&board);
+        while (true) : (frame += 1) {
+            const source = if (frame > 0) states[frame - 1].relation_source else null;
+            const before = if (source) |index| &frames[index] else null;
+            if (!arch.threats and before != null and before.?.same_pawns(&board)) {
+                // A shared ancestor survives all descendants until they are popped.
+                states[frame].relation_source = source;
+            } else {
+                frames[frame].update(&board, before, &weights.MODEL.relations);
+                states[frame].relation_source = @intCast(frame);
+            }
+            if (frame == self.depth) return;
+            states[frame + 1].play(&board);
+        }
+    }
+
     pub inline fn evaluate(self: *NNUE, turn: types.Color, pos: *const position.Position) i32 {
         return if (turn == types.Color.White) self.evaluate_comptime(types.Color.White, pos) else self.evaluate_comptime(types.Color.Black, pos);
     }
@@ -573,23 +607,7 @@ pub const NNUE = struct {
             const storage = self.storage.?;
             const frames = &storage.auxiliary.frames;
             const slot = &self.frame_state().relation_source;
-            if (slot.* == null) {
-                // Check nodes and eval-cache hits can leave the parent unevaluated.
-                var ancestor = self.depth;
-                while (ancestor > 0) {
-                    ancestor -= 1;
-                    if (storage.stack.states[ancestor].relation_source != null) break;
-                }
-                const previous = storage.stack.states[ancestor].relation_source;
-                if (!arch.threats and previous != null and frames[previous.?].same_pawns(pos)) {
-                    // A shared ancestor survives all descendants until they are popped.
-                    slot.* = previous;
-                } else {
-                    const prev = if (previous) |idx| &frames[idx] else null;
-                    frames[self.depth].update(pos, prev, &weights.MODEL.relations);
-                    slot.* = @intCast(self.depth);
-                }
-            }
+            if (slot.* == null) self.relate(pos);
             const sums = &frames[slot.*.?].sums;
             return weights.head_multi.evaluate_with_relations(&weights.MODEL.head, &weights.prepared, own, opp, &sums[@backingInt(turn)], &sums[@backingInt(turn.invert())], bucket);
         }

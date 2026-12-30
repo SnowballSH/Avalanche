@@ -61,7 +61,10 @@ const List = struct {
     preload: ?*const Weights = null,
     fn push(self: *List, ids: Ids) void {
         if (self.preload) |weights| {
-            inline for (0..2) |side| @prefetch(&weights[ids[side]], .{});
+            inline for (0..2) |side| {
+                const row: [*]const i8 = &weights[ids[side]];
+                inline for (0..arch.HIDDEN_SIZE / 64) |line| @prefetch(row + 64 * line, .{});
+            }
         }
         self.rows[self.len] = ids;
         self.len += 1;
@@ -74,7 +77,7 @@ fn pair(a: u16, b: u16) u16 {
     const h = @max(a, b);
     return @intCast(arch.threat_count + h * (h - 1) / 2 + @min(a, b));
 }
-fn flips(pos: *const Position) [2]u8 {
+fn flips(pos: anytype) [2]u8 {
     const right: u64 = 0xf0f0f0f0f0f0f0f0;
     return .{ if (pos.piece_bitboards[5] & right != 0) 7 else 0, if (pos.piece_bitboards[13] & right != 0) 63 else 56 };
 }
@@ -126,6 +129,35 @@ pub fn reference(pos: *const Position, weights: *const Weights, white: *arch.Acc
     }
 }
 
+const BLOCK = 128;
+const Block = @Vector(BLOCK, i16);
+
+/// The part of a position that the relations depend on. It can be taken back to a position whose sums were never needed.
+pub const Board = struct {
+    mailbox: [64]types.Piece,
+    piece_bitboards: @FieldType(Position, "piece_bitboards"),
+
+    pub fn of(pos: *const Position) Board {
+        return .{ .mailbox = pos.mailbox, .piece_bitboards = pos.piece_bitboards };
+    }
+
+    pub fn put(self: *Board, piece: types.Piece, square: types.Square) void {
+        self.mailbox[square.index()] = piece;
+        self.piece_bitboards[piece.index()] |= types.SquareIndexBB[square.index()];
+    }
+
+    pub fn take(self: *Board, piece: types.Piece, square: types.Square) void {
+        self.mailbox[square.index()] = .NO_PIECE;
+        self.piece_bitboards[piece.index()] &= ~types.SquareIndexBB[square.index()];
+    }
+
+    fn occupied(self: *const Board) u64 {
+        var all: u64 = 0;
+        for (self.piece_bitboards[0..6], self.piece_bitboards[8..14]) |white, black| all |= white | black;
+        return all;
+    }
+};
+
 // Compare old and new attack masks only for potentially affected sources.
 // Captures can replace a target without changing its occupancy.
 const Frame = struct {
@@ -165,7 +197,7 @@ const Frame = struct {
         }
     }
 
-    pub fn update(self: *Frame, pos: *const Position, parent: ?*const Frame, weights: *const Weights) void {
+    pub noinline fn update(self: *Frame, pos: *const Board, parent: ?*const Frame, weights: *const Weights) void {
         self.flip = flips(pos);
         self.pawns = .{ pos.piece_bitboards[0], pos.piece_bitboards[8] };
         self.board = pos.mailbox;
@@ -177,7 +209,7 @@ const Frame = struct {
         subs.len = 0;
         subs.preload = weights;
         if (arch.threats) {
-            const occ = pos.all_all_pieces();
+            const occ = pos.occupied();
             self.sources = occ & ~(pos.piece_bitboards[5] | pos.piece_bitboards[13]);
             const changed: u64 = if (prev) |old| blk: {
                 // Wasm SIMD needs one 16-byte comparison per bitmask. Packing
@@ -244,26 +276,29 @@ const Frame = struct {
                 }
             } else self.pawn_changes(~@as(u64, 0), &adds);
         }
-        const plus = adds.slice();
-        inline for (0..2) |side| {
-            const Vec = @Vector(128, i16);
-            var i: usize = 0;
-            while (i < arch.HIDDEN_SIZE) : (i += 128) {
-                var total: Vec = if (prev) |old| old.sums[side][i..][0..128].* else @splat(0);
-                for (plus) |ids| {
-                    const v: @Vector(128, i8) = weights[ids[side]][i..][0..128].*;
-                    total +%= @as(Vec, v);
-                }
-                for (subs.slice()) |ids| {
-                    const v: @Vector(128, i8) = weights[ids[side]][i..][0..128].*;
-                    total -%= @as(Vec, v);
-                }
-                self.sums[side][i..][0..128].* = total;
-            }
+        for (0..2) |side| self.sum_rows(side, if (prev) |old| &old.sums[side] else null, adds.slice(), subs.slice(), weights);
+    }
+
+    fn sum_rows(self: *Frame, side: usize, before: ?*const arch.Accumulator, adds: []const Ids, subs: []const Ids, weights: *const Weights) void {
+        var i: usize = 0;
+        while (i < arch.HIDDEN_SIZE) : (i += BLOCK) {
+            var total: Block = if (before) |old| old[i..][0..BLOCK].* else @splat(0);
+            // t - a = ~(~t + a): with two loops that add, the compiler keeps the sums in their registers.
+            if (subs.len > 0) total = ~add_rows(~total, side, i, subs, weights);
+            self.sums[side][i..][0..BLOCK].* = add_rows(total, side, i, adds, weights);
         }
     }
 
-    pub inline fn same_pawns(self: *const Frame, pos: *const Position) bool {
+    inline fn add_rows(start: Block, side: usize, i: usize, ids: []const Ids, weights: *const Weights) Block {
+        var total = start;
+        for (ids) |row| {
+            const v: @Vector(BLOCK, i8) = weights[row[side]][i..][0..BLOCK].*;
+            total +%= @as(Block, v);
+        }
+        return total;
+    }
+
+    pub inline fn same_pawns(self: *const Frame, pos: *const Board) bool {
         return self.pawns[0] == pos.piece_bitboards[0] and self.pawns[1] == pos.piece_bitboards[8] and std.meta.eql(self.flip, flips(pos));
     }
 };
