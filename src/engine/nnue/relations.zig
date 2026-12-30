@@ -120,11 +120,11 @@ pub fn reference(pos: *const Position, weights: *const Weights, white: *arch.Acc
     }
 }
 
-// Each occupied source remembers its attacked occupied squares. Compare those
-// masks before looking up rows, including targets replaced by captures.
+// Compare old and new attack masks only for potentially affected sources.
+// Captures can replace a target without changing its occupancy.
 const Frame = struct {
     sums: [2]arch.Accumulator align(64),
-    edges: if (arch.threats) [64]u64 else void,
+    occ: u64,
     sources: u64,
     board: [64]types.Piece,
     flip: [2]u8,
@@ -164,8 +164,10 @@ const Frame = struct {
         self.pawns = .{ pos.piece_bitboards[0], pos.piece_bitboards[8] };
         self.board = pos.mailbox;
         const prev = if (parent) |p| if (std.meta.eql(p.flip, self.flip)) p else null else null;
-        var adds: List = .{};
-        var subs: List = .{};
+        var adds: List = undefined;
+        adds.len = 0;
+        var subs: List = undefined;
+        subs.len = 0;
         if (arch.threats) {
             const occ = pos.all_all_pieces();
             self.sources = occ & ~(pos.piece_bitboards[5] | pos.piece_bitboards[13]);
@@ -175,26 +177,44 @@ const Frame = struct {
                 const after: Vec = @bitCast(self.board);
                 break :blk @bitCast(before != after);
             } else ~@as(u64, 0);
+            self.occ = occ;
             var sources = self.sources;
+            if (prev) |old| {
+                const bb = &pos.piece_bitboards;
+                const queens = bb[4] | bb[12];
+                const diagonal = bb[2] | bb[10] | queens;
+                const orthogonal = bb[3] | bb[11] | queens;
+                const knights = bb[1] | bb[9];
+                // A stationary slider whose targets changed sees at least the
+                // nearest changed square on that ray under either occupancy.
+                var affected = changed | (tables.get_pawn_attacks_bb(.Black, changed) & bb[0]) |
+                    (tables.get_pawn_attacks_bb(.White, changed) & bb[8]);
+                var squares = changed;
+                while (squares != 0) {
+                    const sq = types.pop_lsb(&squares);
+                    affected |= (tables.get_attacks(.Knight, sq, occ) & knights) |
+                        (tables.get_bishop_attacks(sq, occ) & diagonal) |
+                        (tables.get_rook_attacks(sq, occ) & orthogonal);
+                }
+                sources &= affected;
+                var removed = old.sources & changed;
+                while (removed != 0) {
+                    const sq = types.pop_lsb(&removed);
+                    const from = sq.index();
+                    old.threats(from, targets(old.board[from], sq, old.occ) & old.occ, &subs);
+                }
+            }
             while (sources != 0) {
                 const sq = types.pop_lsb(&sources);
                 const from = sq.index();
                 const new = targets(self.board[from], sq, occ) & occ;
-                self.edges[from] = new;
                 if (prev != null and (changed & (@as(u64, 1) << @intCast(from))) == 0) {
-                    const old = prev.?.edges[from];
-                    const diff = (new ^ old) | ((old & new) & changed);
-                    if (diff == 0) continue;
+                    const old = prev.?;
+                    const before = targets(self.board[from], sq, old.occ) & old.occ;
+                    const diff = (new ^ before) | changed;
                     self.threats(from, new & diff, &adds);
-                    prev.?.threats(from, old & diff, &subs);
+                    old.threats(from, before & diff, &subs);
                 } else self.threats(from, new, &adds);
-            }
-            if (prev) |old| {
-                var removed = old.sources & changed;
-                while (removed != 0) {
-                    const from = types.pop_lsb(&removed).index();
-                    old.threats(from, old.edges[from], &subs);
-                }
             }
         }
         if (arch.pairs) {
