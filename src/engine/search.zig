@@ -1458,7 +1458,7 @@ pub const Searcher = struct {
         }
 
         if (depth == 0) {
-            return self.quiescence_search(pos, color, mode, alpha, beta);
+            return self.quiesce(pos, color, mode, alpha, beta, in_check);
         }
 
         if (!is_root) {
@@ -1646,7 +1646,7 @@ pub const Searcher = struct {
             }
 
             if (depth <= parameters.RazoringDepth and eval - parameters.RazoringBase + parameters.RazoringMargin * @as(i32, @intCast(depth)) < alpha) {
-                return self.quiescence_search(pos, color, mode, alpha, beta);
+                return self.quiesce(pos, color, mode, alpha, beta, false);
             }
 
             if (!is_null_or_singular and depth >= parameters.ProbCutDepth and
@@ -1743,7 +1743,7 @@ pub const Searcher = struct {
 
         var picker: movepick.MovePicker = undefined;
         const check_squares = pos.check_squares(color);
-        picker.init(.at(self, pos, hashmove, check_squares, is_null_or_singular), &movelist);
+        picker.init(.at(self, pos, hashmove, check_squares, parameters.MovepickSEEMargin, is_null_or_singular), &movelist);
 
         var best_move = types.Move.empty();
         best_score = -hce.MateScore + @as(i32, @intCast(self.ply));
@@ -2076,10 +2076,7 @@ pub const Searcher = struct {
         return best_score;
     }
 
-    pub fn quiescence_search(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, initial_alpha: i32, beta: i32) i32 {
-        var alpha = initial_alpha;
-        const opp_color = if (color == types.Color.White) types.Color.Black else types.Color.White;
-
+    pub inline fn quiescence_search(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, alpha: i32, beta: i32) i32 {
         if (self.must_unwind()) {
             self.time_stop = true;
             return 0;
@@ -2098,6 +2095,15 @@ pub const Searcher = struct {
         if (self.draw_score(pos, color, in_check, true)) |draw| {
             return draw;
         }
+
+        return self.quiesce(pos, color, mode, alpha, beta, in_check);
+    }
+
+    /// The quiescence search of a node that is not drawn and not at the last ply. `negamax` has already tested that
+    /// when it gets here at its own ply.
+    fn quiesce(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, initial_alpha: i32, beta: i32, in_check: bool) i32 {
+        var alpha = initial_alpha;
+        const opp_color = if (color == types.Color.White) types.Color.Black else types.Color.White;
 
         self.record_node();
 
@@ -2164,7 +2170,8 @@ pub const Searcher = struct {
 
         var picker: movepick.MovePicker = undefined;
         const check_squares: position.Position.CheckSquares = if (in_check) pos.check_squares(color) else @splat(0);
-        picker.init(.at(self, pos, hashmove, check_squares, false), &movelist);
+        const exchange_margin = if (in_check) parameters.MovepickSEEMargin else @min(parameters.MovepickSEEMargin, parameters.QSSEEMargin);
+        picker.init(.at(self, pos, hashmove, check_squares, exchange_margin, false), &movelist);
 
         while (picker.next()) |move| {
             const is_capture = move.is_capture();
@@ -2176,7 +2183,8 @@ pub const Searcher = struct {
                     }
                     continue;
                 }
-                if (!see.see_threshold(pos, move, -parameters.QSSEEMargin)) {
+                // The picker does not evaluate the exchange of these two.
+                if ((move.to_u16() == hashmove.to_u16() or move.get_flags() == .EN_PASSANT) and !see.see_threshold(pos, move, -parameters.QSSEEMargin)) {
                     continue;
                 }
             }

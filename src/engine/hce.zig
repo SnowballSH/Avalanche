@@ -23,7 +23,7 @@ pub inline fn scale_network_output(raw: i32) i32 {
 }
 
 pub inline fn network_evaluates(pos: *const position.Position) bool {
-    return pos.phase() >= 3 or pos.has_pawns();
+    return pos.has_pawns() or pos.phase() >= 3;
 }
 
 pub const Material: [6][2]i32 = .{
@@ -368,7 +368,6 @@ pub inline fn evaluate_comptime(pos: *position.Position, comptime color: types.C
 }
 
 pub fn evaluate_mode(pos: *position.Position, comptime color: types.Color, comptime mode: EvalMode) i32 {
-    const phase = pos.phase();
     var result: i32 = 0;
     if (network_evaluates(pos)) {
         result = evaluate_nnue_comptime(pos, color);
@@ -379,6 +378,7 @@ pub fn evaluate_mode(pos: *position.Position, comptime color: types.Color, compt
             pos.evaluator.need_hce = true;
             pos.evaluator.refresh_hce(pos);
         }
+        const phase = pos.phase();
         var mg_phase: i32 = 0;
         var eg_phase: i32 = 0;
         var mg_score: i32 = 0;
@@ -421,7 +421,7 @@ pub fn evaluate_mode(pos: *position.Position, comptime color: types.Color, compt
         }
     }
 
-    if (phase <= 5 and @as(i32, @intCast(@abs(result))) >= 16 and is_material_drawish(pos)) {
+    if (!pos.has_pawns() and pos.phase() <= 5 and @as(i32, @intCast(@abs(result))) >= 16 and is_material_drawish(pos)) {
         const drawish_factor: i32 = 8;
         result = @divTrunc(result, drawish_factor);
     }
