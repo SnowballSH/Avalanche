@@ -65,6 +65,24 @@ holds. A missing fullmove number, one of 0, or a field that is not a number, cou
 `write_fen` writes into a buffer of `FEN_CAPACITY` bytes, the length of the longest text it can
 produce, so it needs no allocator and cannot fail. docs/CHESS960.md describes the castling field.
 
+## Sliding attacks
+
+- `get_rook_attacks` and `get_bishop_attacks` have two implementations with the same results. x86-64
+  and the other targets look the attacks up with magic multipliers. AArch64 computes them at every
+  use (`COMPUTES_SLIDING_ATTACKS` in `tables.zig`), by the hyperbola quintessence: with `o` the
+  blockers on a line and `s` the slider, `o - s` flips the bits from the slider to the first blocker
+  above it, and the same subtraction on the reversed word does it for the side below. AArch64
+  reverses a word in one instruction (`rbit`), so a line is seven operations on registers.
+- The lookup tables are one row of 4096 entries a square for rooks and of 512 for bishops: 2.25 MiB
+  of address space on 4 KiB pages, 840 KiB of it in use. They compete with the move histories and the
+  network's rows for a second-level cache of 1 MiB. The lines of a square are 32 bytes, 2 KiB for all.
+- On a Neoverse N1 `bench` runs 3.9% more nodes per second (standard error 0.1, twelve runs of each
+  build in random order, a new process for each) and searches the same tree. Not measured on Apple
+  CPUs, where the lookups were 1.4% of `bench` on the M4 and the most to be gained is less.
+- x86-64 has no instruction that reverses the bits of a word, so it keeps the tables.
+- The lines leave out the slider's square, which saves two operations a line, and are stored in pairs
+  by square. Taking them from the masks by file, rank and diagonal gains 3.0 to 3.6% in place of 3.9%.
+
 ## King attackers
 
 `history[game_ply].king_attackers` holds the enemy pieces attacking the king of the side to move,

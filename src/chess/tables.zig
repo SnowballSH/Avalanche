@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const types = @import("types.zig");
 
 pub const KingAttacks = [64]types.Bitboard{
@@ -77,26 +78,48 @@ pub const BlackPawnAttacks = [64]types.Bitboard{
     0x28000000000000, 0x50000000000000, 0xa0000000000000, 0x40000000000000,
 };
 
-pub inline fn reverse_bitboard(bitboard: types.Bitboard) types.Bitboard {
-    var b = bitboard;
-    b = (b & 0x5555555555555555) << 1 | ((b >> 1) & 0x5555555555555555);
-    b = (b & 0x3333333333333333) << 2 | ((b >> 2) & 0x3333333333333333);
-    b = (b & 0x0f0f0f0f0f0f0f0f) << 4 | ((b >> 4) & 0x0f0f0f0f0f0f0f0f);
-    b = (b & 0x00ff00ff00ff00ff) << 8 | ((b >> 8) & 0x00ff00ff00ff00ff);
+/// Whether sliding attacks are computed at every use and not looked up. See docs/BOARD.md, "Sliding attacks".
+const COMPUTES_SLIDING_ATTACKS = builtin.cpu.arch == .aarch64;
 
-    return (b << 48) | ((b & 0xffff0000) << 16) |
-        ((b >> 16) & 0xffff0000) | (b >> 48);
+/// Two lines through a square, without the square itself.
+const LinePair = [2]types.Bitboard;
+
+const RookLines: [types.N_SQUARES]LinePair = blk: {
+    var lines: [types.N_SQUARES]LinePair = undefined;
+    for (&lines, 0..) |*pair, sq| pair.* = lines_without(sq, types.MaskFile[types.file_plain(sq)], types.MaskRank[types.rank_plain(sq)]);
+    break :blk lines;
+};
+
+const BishopLines: [types.N_SQUARES]LinePair = blk: {
+    var lines: [types.N_SQUARES]LinePair = undefined;
+    for (&lines, 0..) |*pair, sq| pair.* = lines_without(sq, types.MaskDiagonal[types.diagonal_plain(sq)], types.MaskAntiDiagonal[types.anti_diagonal_plain(sq)]);
+    break :blk lines;
+};
+
+fn lines_without(square: usize, first: types.Bitboard, second: types.Bitboard) LinePair {
+    return .{ first & ~types.SquareIndexBB[square], second & ~types.SquareIndexBB[square] };
 }
 
-// Hyperbola Quintessence Algorithm
-pub inline fn sliding_attack(sq: types.Square, occ: types.Bitboard, mask: types.Bitboard) types.Bitboard {
-    const square = sq.index();
-    return (((mask & occ) -% types.SquareIndexBB[square] *% 2) ^
-        reverse_bitboard(reverse_bitboard(mask & occ) -% reverse_bitboard(types.SquareIndexBB[square]) *% 2)) & mask;
+/// The squares a slider reaches along a line that does not contain its own square, by the hyperbola quintessence.
+inline fn attacks_along(line: types.Bitboard, square: types.Square, occ: types.Bitboard) types.Bitboard {
+    const slider = @as(types.Bitboard, 1) << @intCast(square.index());
+    const mirrored_slider = @as(types.Bitboard, 1 << 63) >> @intCast(square.index());
+    const blockers = occ & line;
+    return ((blockers -% slider) ^ @bitReverse(@bitReverse(blockers) -% mirrored_slider)) & line;
 }
 
-inline fn get_rook_attacks_for_init(square: types.Square, occ: types.Bitboard) types.Bitboard {
-    return sliding_attack(square, occ, types.MaskFile[@backingInt(square.file())]) | sliding_attack(square, occ, types.MaskRank[@backingInt(square.rank())]);
+pub inline fn rank_attacks(square: types.Square, occ: types.Bitboard) types.Bitboard {
+    return attacks_along(RookLines[square.index()][1], square, occ);
+}
+
+pub inline fn computed_rook_attacks(square: types.Square, occ: types.Bitboard) types.Bitboard {
+    const lines = &RookLines[square.index()];
+    return attacks_along(lines[0], square, occ) | attacks_along(lines[1], square, occ);
+}
+
+pub inline fn computed_bishop_attacks(square: types.Square, occ: types.Bitboard) types.Bitboard {
+    const lines = &BishopLines[square.index()];
+    return attacks_along(lines[0], square, occ) | attacks_along(lines[1], square, occ);
 }
 
 var RookAttackMasks: [64]types.Bitboard = std.mem.zeroes([64]types.Bitboard);
@@ -135,25 +158,25 @@ pub fn init_rook_attacks() void {
 
         index = index *% RookMagics[sq];
         index = index >> @as(u6, @intCast(RookAttackShifts[sq]));
-        RookAttacks[sq][@intCast(index)] = get_rook_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq))), subset);
+        RookAttacks[sq][@intCast(index)] = computed_rook_attacks(@as(types.Square, @fromBackingInt(@intCast(sq))), subset);
         subset = (subset -% RookAttackMasks[sq]) & RookAttackMasks[sq];
 
         while (subset != 0) {
             index = subset;
             index = index *% RookMagics[sq];
             index = index >> @as(u6, @intCast(RookAttackShifts[sq]));
-            RookAttacks[sq][@intCast(index)] = get_rook_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq))), subset);
+            RookAttacks[sq][@intCast(index)] = computed_rook_attacks(@as(types.Square, @fromBackingInt(@intCast(sq))), subset);
             subset = (subset -% RookAttackMasks[sq]) & RookAttackMasks[sq];
         }
     }
 }
 
 pub inline fn get_rook_attacks(square: types.Square, occ: types.Bitboard) types.Bitboard {
-    return RookAttacks[square.index()][@intCast(((occ & RookAttackMasks[square.index()]) *% RookMagics[square.index()]) >> @as(u6, @intCast(RookAttackShifts[square.index()])))];
+    return if (comptime COMPUTES_SLIDING_ATTACKS) computed_rook_attacks(square, occ) else looked_up_rook_attacks(square, occ);
 }
 
-inline fn get_bishop_attacks_for_init(square: types.Square, occ: types.Bitboard) types.Bitboard {
-    return sliding_attack(square, occ, types.MaskDiagonal[@as(usize, @intCast(square.diagonal()))]) | sliding_attack(square, occ, types.MaskAntiDiagonal[@as(usize, @intCast(square.anti_diagonal()))]);
+pub inline fn looked_up_rook_attacks(square: types.Square, occ: types.Bitboard) types.Bitboard {
+    return RookAttacks[square.index()][@intCast(((occ & RookAttackMasks[square.index()]) *% RookMagics[square.index()]) >> @as(u6, @intCast(RookAttackShifts[square.index()])))];
 }
 
 var BishopAttackMasks: [64]types.Bitboard = std.mem.zeroes([64]types.Bitboard);
@@ -192,20 +215,24 @@ pub fn init_bishop_attacks() void {
 
         index = index *% BishopMagics[sq];
         index = index >> @as(u6, @intCast(BishopAttackShifts[sq]));
-        BishopAttacks[sq][@intCast(index)] = get_bishop_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq))), subset);
+        BishopAttacks[sq][@intCast(index)] = computed_bishop_attacks(@as(types.Square, @fromBackingInt(@intCast(sq))), subset);
         subset = (subset -% BishopAttackMasks[sq]) & BishopAttackMasks[sq];
 
         while (subset != 0) {
             index = subset;
             index = index *% BishopMagics[sq];
             index = index >> @as(u6, @intCast(BishopAttackShifts[sq]));
-            BishopAttacks[sq][@intCast(index)] = get_bishop_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq))), subset);
+            BishopAttacks[sq][@intCast(index)] = computed_bishop_attacks(@as(types.Square, @fromBackingInt(@intCast(sq))), subset);
             subset = (subset -% BishopAttackMasks[sq]) & BishopAttackMasks[sq];
         }
     }
 }
 
 pub inline fn get_bishop_attacks(square: types.Square, occ: types.Bitboard) types.Bitboard {
+    return if (comptime COMPUTES_SLIDING_ATTACKS) computed_bishop_attacks(square, occ) else looked_up_bishop_attacks(square, occ);
+}
+
+pub inline fn looked_up_bishop_attacks(square: types.Square, occ: types.Bitboard) types.Bitboard {
     return BishopAttacks[square.index()][@intCast(((occ & BishopAttackMasks[square.index()]) *% BishopMagics[square.index()]) >> @as(u6, @intCast(BishopAttackShifts[square.index()])))];
 }
 
@@ -216,9 +243,9 @@ pub fn init_squares_between() void {
         for (0..types.N_SQUARES) |sq2| {
             const sqs = types.SquareIndexBB[sq1] | types.SquareIndexBB[sq2];
             if (types.file_plain(sq1) == types.file_plain(sq2) or types.rank_plain(sq1) == types.rank_plain(sq2)) {
-                SquaresBetween[sq1][sq2] = get_rook_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq1))), sqs) & get_rook_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq2))), sqs);
+                SquaresBetween[sq1][sq2] = computed_rook_attacks(@as(types.Square, @fromBackingInt(@intCast(sq1))), sqs) & computed_rook_attacks(@as(types.Square, @fromBackingInt(@intCast(sq2))), sqs);
             } else if (types.diagonal_plain(sq1) == types.diagonal_plain(sq2) or types.anti_diagonal_plain(sq1) == types.anti_diagonal_plain(sq2)) {
-                SquaresBetween[sq1][sq2] = get_bishop_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq1))), sqs) & get_bishop_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq2))), sqs);
+                SquaresBetween[sq1][sq2] = computed_bishop_attacks(@as(types.Square, @fromBackingInt(@intCast(sq1))), sqs) & computed_bishop_attacks(@as(types.Square, @fromBackingInt(@intCast(sq2))), sqs);
             } else {
                 SquaresBetween[sq1][sq2] = 0;
             }
@@ -232,9 +259,9 @@ pub fn init_line_between() void {
     for (0..types.N_SQUARES) |sq1| {
         for (0..types.N_SQUARES) |sq2| {
             if (types.file_plain(sq1) == types.file_plain(sq2) or types.rank_plain(sq1) == types.rank_plain(sq2)) {
-                LineOf[sq1][sq2] = get_rook_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq1))), 0) & get_rook_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq2))), 0) | types.SquareIndexBB[sq1] | types.SquareIndexBB[sq2];
+                LineOf[sq1][sq2] = computed_rook_attacks(@as(types.Square, @fromBackingInt(@intCast(sq1))), 0) & computed_rook_attacks(@as(types.Square, @fromBackingInt(@intCast(sq2))), 0) | types.SquareIndexBB[sq1] | types.SquareIndexBB[sq2];
             } else if (types.diagonal_plain(sq1) == types.diagonal_plain(sq2) or types.anti_diagonal_plain(sq1) == types.anti_diagonal_plain(sq2)) {
-                LineOf[sq1][sq2] = get_bishop_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq1))), 0) & get_bishop_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq2))), 0) | types.SquareIndexBB[sq1] | types.SquareIndexBB[sq2];
+                LineOf[sq1][sq2] = computed_bishop_attacks(@as(types.Square, @fromBackingInt(@intCast(sq1))), 0) & computed_bishop_attacks(@as(types.Square, @fromBackingInt(@intCast(sq2))), 0) | types.SquareIndexBB[sq1] | types.SquareIndexBB[sq2];
             } else {
                 LineOf[sq1][sq2] = 0;
             }
@@ -252,15 +279,17 @@ pub fn init_pseudo_legal() void {
     PseudoLegalAttacks[@backingInt(types.PieceType.King)] = KingAttacks;
 
     for (0..types.N_SQUARES) |sq| {
-        PseudoLegalAttacks[@backingInt(types.PieceType.Bishop)][sq] = get_bishop_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq))), 0);
-        PseudoLegalAttacks[@backingInt(types.PieceType.Rook)][sq] = get_rook_attacks_for_init(@as(types.Square, @fromBackingInt(@intCast(sq))), 0);
+        PseudoLegalAttacks[@backingInt(types.PieceType.Bishop)][sq] = computed_bishop_attacks(@as(types.Square, @fromBackingInt(@intCast(sq))), 0);
+        PseudoLegalAttacks[@backingInt(types.PieceType.Rook)][sq] = computed_rook_attacks(@as(types.Square, @fromBackingInt(@intCast(sq))), 0);
         PseudoLegalAttacks[@backingInt(types.PieceType.Queen)][sq] = PseudoLegalAttacks[@backingInt(types.PieceType.Bishop)][sq] | PseudoLegalAttacks[@backingInt(types.PieceType.Rook)][sq];
     }
 }
 
 pub fn init_all() void {
-    init_bishop_attacks();
-    init_rook_attacks();
+    if (comptime !COMPUTES_SLIDING_ATTACKS) {
+        init_bishop_attacks();
+        init_rook_attacks();
+    }
     init_squares_between();
     init_line_between();
     init_pseudo_legal();

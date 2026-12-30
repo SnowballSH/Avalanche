@@ -626,3 +626,45 @@ test "move parsing: text that is not a legal move of the position is no move" {
     try expectEqual(types.MoveFlags.DOUBLE_PUSH, types.Move.parse(pos, "e2e4").?.get_flags());
     try expectEqual(types.MoveFlags.PR_ROOK, types.Move.parse(pos, "a7a8r").?.get_flags());
 }
+
+fn walked_attacks(square: usize, occ: types.Bitboard, comptime steps: [4][2]i8) types.Bitboard {
+    var attacks: types.Bitboard = 0;
+    for (steps) |step| {
+        var file: i8 = @intCast(square % 8);
+        var rank: i8 = @intCast(square / 8);
+        while (true) {
+            file += step[0];
+            rank += step[1];
+            if (file < 0 or file > 7 or rank < 0 or rank > 7) break;
+            const reached = @as(types.Bitboard, 1) << @intCast(rank * 8 + file);
+            attacks |= reached;
+            if (occ & reached != 0) break;
+        }
+    }
+    return attacks;
+}
+
+test "sliding attacks: computed and looked up, they are those of a walk along the lines" {
+    support.init_tables();
+    tables.init_rook_attacks();
+    tables.init_bishop_attacks();
+    var prng = std.Random.DefaultPrng.init(0x51DE);
+    const random = prng.random();
+    for (0..types.N_SQUARES) |sq| {
+        const square: types.Square = @fromBackingInt(@intCast(sq));
+        for (0..2_000) |round| {
+            const sparse = random.int(u64) & random.int(u64);
+            const occ = switch (round) {
+                0 => 0,
+                1 => std.math.maxInt(u64),
+                else => if (round % 2 == 0) sparse else sparse & random.int(u64),
+            };
+            const straight = walked_attacks(sq, occ, .{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } });
+            const diagonal = walked_attacks(sq, occ, .{ .{ 1, 1 }, .{ 1, -1 }, .{ -1, 1 }, .{ -1, -1 } });
+            try expectEqual(straight, tables.computed_rook_attacks(square, occ));
+            try expectEqual(straight, tables.looked_up_rook_attacks(square, occ));
+            try expectEqual(diagonal, tables.computed_bishop_attacks(square, occ));
+            try expectEqual(diagonal, tables.looked_up_bishop_attacks(square, occ));
+        }
+    }
+}

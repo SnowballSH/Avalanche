@@ -852,7 +852,7 @@ pub const Position = struct {
                     while (b1 != 0) {
                         sq = types.pop_lsb(&b1);
 
-                        if ((tables.sliding_attack(our_king, all_bb ^ types.SquareIndexBB[sq.index()] ^ types.shift_bitboard(types.SquareIndexBB[ep.index()], rel_south), types.MaskRank[our_king.rank().index()]) & their_ortho_sliders) == 0) {
+                        if ((tables.rank_attacks(our_king, all_bb ^ types.SquareIndexBB[sq.index()] ^ types.shift_bitboard(types.SquareIndexBB[ep.index()], rel_south)) & their_ortho_sliders) == 0) {
                             list.append(types.Move.new_from_to_flag(sq, ep, types.MoveFlags.EN_PASSANT));
                         }
                     }
@@ -1104,7 +1104,7 @@ pub const Position = struct {
                     while (b1 != 0) {
                         sq = types.pop_lsb(&b1);
 
-                        if ((tables.sliding_attack(our_king, all_bb ^ types.SquareIndexBB[sq.index()] ^ types.shift_bitboard(types.SquareIndexBB[ep.index()], rel_south), types.MaskRank[our_king.rank().index()]) & their_ortho_sliders) == 0) {
+                        if ((tables.rank_attacks(our_king, all_bb ^ types.SquareIndexBB[sq.index()] ^ types.shift_bitboard(types.SquareIndexBB[ep.index()], rel_south)) & their_ortho_sliders) == 0) {
                             list.append(types.Move.new_from_to_flag(sq, ep, types.MoveFlags.EN_PASSANT));
                         }
                     }
