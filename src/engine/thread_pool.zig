@@ -99,6 +99,7 @@ pub const ThreadPool = struct {
         const binds_helpers = numa.binds_threads(target + 1);
         self.release_down_to(if (binds_helpers != self.helpers_bound) 0 else target);
         self.helpers_bound = binds_helpers;
+        defer self.share_corrections();
 
         const old_len = self.workers.items.len;
         self.workers.ensureTotalCapacity(platform.allocator, target) catch return;
@@ -112,7 +113,6 @@ pub const ThreadPool = struct {
             self.workers.appendAssumeCapacity(w);
         }
         for (self.workers.items[old_len..]) |w| w.wait_idle();
-        self.share_corrections();
     }
 
     /// Every owner takes its table on its own thread, so that the memory is on the node of those who use it.

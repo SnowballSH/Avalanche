@@ -13,11 +13,12 @@ waits for them to go idle again, instead of spawning and joining one OS thread
 per move and became the dominant cost at high thread counts.
 
 A worker owns its `Searcher`: the worker thread allocates and initialises it
-after NUMA placement, so its 12.6 MiB of tables are first touched, and
+after NUMA placement, so its 12.4 MiB of tables are first touched, and
 therefore physically allocated, on the node the thread runs on. The largest
 of them, the evaluator's 10 MiB block and the 1.9 MiB of quiet-move histories, are
 on huge pages where the OS has them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is
-created by the UCI thread, which is not bound, so its tables are not placed.
+created by the UCI thread, which is not bound, so its tables are not placed,
+except for the corrections ("Correction histories").
 `ucinewgame` resets all helpers' heuristics in parallel on their own threads.
 Lowering `Threads` shuts down surplus workers and frees their tables. When the
 OS refuses a thread, the pool keeps the helpers it could start, and setting
@@ -281,7 +282,11 @@ the search threads learn it together (`src/engine/correction_history.zig`):
   two. The other threads own none.
 - `ThreadPool.resize` tells every helper how large a table it owns, and the
   helper allocates and clears it itself, so that it is on the node of its group.
-  The main thread does that when a search begins (`own_corrections_for`).
+  The main thread does that when a search begins (`own_corrections_for`), but only
+  if the size has changed. So its table can be on another node than its group:
+  after a change of `Threads` within a game that binds the threads and leaves the
+  main group as large as before, and where the main thread is alone on its node.
+  `ucinewgame` puts the first case right.
 - Entries are read and written with relaxed atomics, which are plain loads and
   stores of 16 bits. When two threads update an entry at the same moment one
   update can be lost. An entry cannot leave its limits: each thread computes the

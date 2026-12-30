@@ -10,7 +10,7 @@ Where the engine's large data lives, which of it is on huge pages, and why.
 | Network weights              | 24.2 MiB             | process, read-only            | the output head only, where the compact rows are used      |
 | Compact feature rows         | 14.3 MiB             | process, read-only            | two or three random rows of 1 KiB and a line of corrections per perspective per node (docs/NNUE.md) |
 | Quiet-move histories         | 1.9 MiB              | each search thread            | continuation 1.1 MiB: a few 1.5 KiB sub-tables per node, chosen by the last moves; by pawn structure 768 KiB: one such sub-table per node; main 64 KiB: random |
-| Correction histories         | 192 KiB for each of its search threads | a group of up to 32 search threads | three random slots of 12 bytes per node (docs/THREADS.md, "Correction histories") |
+| Correction histories         | 192 KiB for each of its search threads, rounded up to a power of two of them | a group of up to 32 search threads | three random slots of 12 bytes per node (docs/THREADS.md, "Correction histories") |
 | `Searcher` (other histories) | 252 KiB              | each search thread            | random: PV 79 KiB, counter moves, capture history         |
 | Evaluator storage            | 10 MiB               | each `Position`               | two adjacent 4 KiB accumulator frames per node, by ply, and one random 8-byte entry of the 8 MiB evaluation cache |
 | `Position` with Finny table  | 239 KiB              | each `Position`               | board state every node, one 2 KiB Finny entry per refresh; 102 KiB of it is the undo stack (docs/BOARD.md), one 48-byte entry per ply |
@@ -60,7 +60,8 @@ nothing else changes.
 
 Rounding a block up to whole huge pages matters: Linux only installs a huge page where the whole
 2 MiB range belongs to the mapping, so an unrounded tail stays on 4 KiB pages. The price is up to
-2 MiB of slack per block, which is why only data that fills its block well is given one.
+2 MiB of slack per block, which is why only data that fills its block well is given one. The
+correction histories are the exception: those of a single thread fill a tenth of theirs.
 
 ### Who backs a block, and on which NUMA node
 
@@ -69,7 +70,8 @@ thread that wrote it. That places the per-thread tables of a helper: the helper 
 its node first, when search threads are bound at all (docs/THREADS.md, "NUMA placement"), and then
 allocates and clears its own `Searcher` and quiet-move histories. The main searcher is the
 exception. The UCI thread creates it, and that thread is not bound, so the main thread's tables
-are on whatever node the UCI thread ran on.
+are on whatever node the UCI thread ran on. Its correction histories are allocated anew by the
+search thread when more than one thread uses them (docs/THREADS.md, "Correction histories").
 
 `alloc_populated` is for the table the search threads share. It splits the block into up to
 `threads` parts of at least 32 MiB and backs each part by storing one byte to every page: the OS
@@ -159,7 +161,7 @@ cat /sys/kernel/mm/transparent_hugepage/enabled
 ```
 
 Blocks carry the names `[anon:avalanche-hash]`, `[anon:avalanche-network]`,
-`[anon:avalanche-search]` and `[anon:avalanche-evaluator]` on kernels built with `CONFIG_ANON_VMA_NAME` (5.17 and later; many
+`[anon:avalanche-search]`, `[anon:avalanche-corrections]` and `[anon:avalanche-evaluator]` on kernels built with `CONFIG_ANON_VMA_NAME` (5.17 and later; many
 distributions enable it). Elsewhere they are anonymous `rw-p` mappings whose size is a multiple of
 2048 kB and whose `VmFlags` include `hg`. Without names Linux merges neighbouring blocks into one
 mapping; `huge_page_bytes` then counts the whole mapping and is capped at the block's own size,

@@ -4,6 +4,7 @@ const types = @import("../chess/types.zig");
 const hce = @import("../engine/hce.zig");
 const search = @import("../engine/search.zig");
 const correction_history = @import("../engine/correction_history.zig");
+const numa = @import("../engine/numa.zig");
 const thread_pool = @import("../engine/thread_pool.zig");
 const support = @import("support.zig");
 const expect = std.testing.expect;
@@ -62,6 +63,10 @@ test "thread pool: the threads of a group use one table of corrections, which it
     platform.io = std.testing.io;
     support.init_tables();
     search.init_lmr();
+
+    const policy = numa.policy;
+    defer numa.policy = policy;
+    numa.policy = .none;
 
     const most = correction_history.MAX_THREADS_PER_TABLE;
     var pool: thread_pool.ThreadPool = .{};

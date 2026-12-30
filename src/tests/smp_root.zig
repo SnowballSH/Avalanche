@@ -4,6 +4,7 @@ const types = @import("../chess/types.zig");
 const position = @import("../chess/position.zig");
 const search = @import("../engine/search.zig");
 const correction_history = @import("../engine/correction_history.zig");
+const numa = @import("../engine/numa.zig");
 const tt = @import("../engine/tt.zig");
 const support = @import("support.zig");
 const expect = std.testing.expect;
@@ -122,6 +123,9 @@ test "smp root: helper sees a repetition from before the root" {
 test "smp root: multi-threaded search returns legal moves and helpers end on the root" {
     if (comptime !platform.has_threads) return error.SkipZigTest;
     support.init_engine();
+    const policy = numa.policy;
+    defer numa.policy = policy;
+    numa.policy = .none;
 
     search.set_helper_count(3);
     defer search.set_helper_count(0);
@@ -168,30 +172,59 @@ test "smp root: multi-threaded search returns legal moves and helpers end on the
     try expect(helper_nodes > 0);
 }
 
-test "smp root: every group of threads searches with the corrections of its first thread" {
+test "smp root: every group of threads searches with the corrections of its first thread, however the threads and the main searcher change" {
     if (comptime !platform.has_threads) return error.SkipZigTest;
     support.init_engine();
-
-    const second_group = 17;
-    search.set_helper_count(correction_history.MAX_THREADS_PER_TABLE);
+    const policy = numa.policy;
+    defer numa.policy = policy;
+    numa.policy = .none;
     defer search.set_helper_count(0);
 
     const pos = try support.new_position();
     defer support.destroy_position(pos);
-    var s = search.Searcher.new();
-    defer s.deinit();
-    s.force_thinking = true;
-    s.silent_output = true;
-    try enter_root(&s, pos, ROOT_CASES[0]);
-    _ = s.iterative_deepening(pos, .White, 3);
+    // Both live to the end, so that their tables never have the same address.
+    var main_searchers = [_]search.Searcher{ search.Searcher.new(), search.Searcher.new() };
+    defer for (&main_searchers) |*s| s.deinit();
 
-    const owned_by_second = search.helper_pool.worker(second_group - 1).searcher.own_corrections.slots;
-    try expect(owned_by_second.ptr != s.own_corrections.slots.ptr);
-    for (0..search.helper_count()) |i| {
-        const expected = if (i + 1 < second_group) s.own_corrections.slots else owned_by_second;
-        try expectEqual(expected.ptr, search.helper_pool.worker(i).searcher.corrections.slots.ptr);
-        try expectEqual(expected.len, search.helper_pool.worker(i).searcher.corrections.slots.len);
+    const two_groups = correction_history.MAX_THREADS_PER_TABLE;
+    const second_group = 17;
+    for ([_]usize{ two_groups, 1, two_groups, 0 }) |helpers| {
+        search.set_helper_count(helpers);
+        for (&main_searchers) |*s| {
+            s.force_thinking = true;
+            s.silent_output = true;
+            s.shared.stop = false;
+            tt.GlobalTT.clear();
+            try enter_root(s, pos, ROOT_CASES[0]);
+            _ = s.iterative_deepening(pos, .White, 4);
+
+            try expectEqual(s.own_corrections.slots.ptr, s.corrections.slots.ptr);
+            try expect(s.corrections.slots.len >= search.helper_pool.main_corrections_users * correction_history.SLOTS_PER_THREAD);
+            for (0..helpers) |i| {
+                const owner = if (i + 1 < second_group) s else search.helper_pool.worker(second_group - 1).searcher;
+                const h = search.helper_pool.worker(i).searcher;
+                try expectEqual(owner.own_corrections.slots.ptr, h.corrections.slots.ptr);
+                try expectEqual(owner.own_corrections.slots.len, h.corrections.slots.len);
+            }
+        }
     }
+}
+
+test "smp root: a new game clears the corrections that a helper owns" {
+    if (comptime !platform.has_threads) return error.SkipZigTest;
+    support.init_engine();
+    const policy = numa.policy;
+    defer numa.policy = policy;
+    numa.policy = .none;
+
+    search.set_helper_count(correction_history.MAX_THREADS_PER_TABLE);
+    defer search.set_helper_count(0);
+
+    const owner = search.helper_pool.worker(16).searcher;
+    const last = &owner.own_corrections.slots[owner.own_corrections.slots.len - 1];
+    last.pawn = .{ 5, -5 };
+    search.reset_helper_heuristics();
+    try expectEqual([2]i16{ 0, 0 }, last.pawn);
 }
 
 test "smp root: the node budget is compared with the nodes of every thread" {
