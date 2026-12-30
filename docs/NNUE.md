@@ -106,13 +106,13 @@ net.
 | `bench` (depth 14, 15.5M nodes) | 14.1% | 17.8% | 23.1% | 29.8% | 34.6% | 36.5% | 37.4% |
 | the same positions to depth 18 (91.0M nodes) | | | | 22.5% | 27.9% | | |
 
-The table had 2^17 entries until its slot was fetched ahead of the probe. `commit` looks a position
-up as soon as the move is played, and on a Neoverse N1, where a table of 1 MiB fills the
-second-level cache, 6% of the search was spent waiting for that one load. `prefetch_child` now asks
-for the slot together with the transposition-table entry, before the move is played, and the entries
-of the correction histories are asked for when a node is entered. With the wait hidden, a larger
-table costs nothing and hits more often. Time per node against the build without prefetches, same
-trees, six positions searched for 700,000 nodes with a 16 MiB hash:
+The table had 2^17 entries until its slot was fetched ahead of the probe. `commit` looked a position
+up as soon as the move was played on every CPU then, and on a Neoverse N1, where a table of 1 MiB
+fills the second-level cache, 6% of the search was spent waiting for that one load. `prefetch_child`
+now asks for the slot together with the transposition-table entry, before the move is played, and
+the entries of the correction histories are asked for when a node is entered. With the wait hidden,
+a larger table costs nothing and hits more often. Time per node against the build without
+prefetches, same trees, six positions searched for 700,000 nodes with a 16 MiB hash:
 
 | Entries | 2^17 | 2^18 | 2^19 | 2^20 |
 |---|---|---|---|---|
@@ -186,13 +186,13 @@ server CPU the prefetch alone had shown nothing with 2^17 entries (`bench` +0.5%
 the table against the fifth: the smaller table stays in the caches better). The measurements were
 taken with 24 output bits and 40 hash bits in an entry.
 
-On AArch64 the update waits for the evaluation (`UPDATES_WITH_THE_MOVE` in `nnue.zig`). On a Neoverse
-N1 the lookup in `commit` was 3.8% of the samples of a profile of `bench`: the slot, fetched just
-before the move, has not arrived, and whether there is work to do is hard to predict. When the
-evaluation asks, the transposition table has been probed in the meantime. A position that is in the
-cache, is in check or is cut off by the transposition table costs neither lookup nor update. Nodes
-per second against the eager update, same tree, a new process for every run: `bench` +2.5% (standard
-error 0.2), searches of
+On AArch64 the update waits for the evaluation (`UPDATES_WITH_THE_MOVE` in `nnue.zig`). On a
+Neoverse N1 the lookup in `commit` was 3.8% of the samples of a profile of `bench`: the slot,
+fetched just before the move, has not arrived, and whether there is work to do is hard to predict.
+When the evaluation asks, the transposition table has been probed in the meantime. A position in
+check, or one that `negamax` cuts off or finds evaluated in the transposition table, costs neither
+lookup nor update; a position in the cache costs no update. Nodes per second against the eager
+update, same tree, a new process for every run: `bench` +2.5% (standard error 0.2), searches of
 400,000 nodes with a 16 MiB hash +2.8% (0.3), of 1,500,000 nodes with 256 MiB +2.6% (0.3). An Apple
 M4, which looks much further ahead than the N1, has not been timed.
 
