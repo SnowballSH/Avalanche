@@ -287,7 +287,8 @@ the search threads learn it together (`src/engine/correction_history.zig`):
   update can be lost. An entry cannot leave its limits: each thread computes the
   new value from one it has read.
 - One search thread has the table it always had, slot for slot, and searches the
-  same tree.
+  same tree. On a Neoverse N1 it searches 1.1% (standard error 0.15%) more nodes
+  per second, probably because the table now has a huge page of its own.
 
 How far the corrected evaluation is from the main thread's search results, in
 centipawns weighted by depth, over whole games on a two-core Neoverse N1 (the
