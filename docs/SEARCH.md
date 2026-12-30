@@ -325,7 +325,8 @@
   seen the new rule predicts 19% better than the old one, over 12 whole games
   28%.
 - Prediction is not strength: +4.3 Elo (standard error 1.9) in the 10,602 games
-  described in "Checks among the quiet moves".
+  of 30,000 nodes a move described in "Checks among the quiet moves", and -2.9
+  (3.8) in the 1,388 of 250,000 there.
 - Captures keep the old bonus under its own names (`CaptureBonusMultiplier`,
   `CaptureBonusOffset`, `CaptureBonusMax`).
 - A bonus above `HistoryGravityMax` would throw an entry past its limit and make
@@ -352,6 +353,11 @@
   They were the best of 25, which flatters them. Together with the new history
   rule they gave +15.4 (standard error 5.6) in 790 other games at 80,000 nodes a
   move against the engine without the three. The time per node is the same.
+- In longer searches little of that is left. 1,388 games at 250,000 nodes a move
+  with each of the three taken back at random: the order +5.5 Elo, not skipping
+  checks -1.1, the history rule -2.9 (standard error 3.8 each), together about
+  +1.5. None differs clearly from nothing, so all three stayed. A change to these
+  rules has to be tested at the length of a real game.
 
 ## Continuation history
 
