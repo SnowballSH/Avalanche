@@ -645,10 +645,7 @@ fn walked_attacks(square: usize, occ: types.Bitboard, comptime steps: [4][2]i8) 
     return attacks;
 }
 
-test "sliding attacks: computed and looked up, they are those of a walk along the lines" {
-    support.init_tables();
-    tables.init_rook_attacks();
-    tables.init_bishop_attacks();
+test "sliding attacks: by every method they are those of a walk along the lines" {
     var prng = std.Random.DefaultPrng.init(0x51DE);
     const random = prng.random();
     for (0..types.N_SQUARES) |sq| {
@@ -662,10 +659,10 @@ test "sliding attacks: computed and looked up, they are those of a walk along th
             };
             const straight = walked_attacks(sq, occ, .{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } });
             const diagonal = walked_attacks(sq, occ, .{ .{ 1, 1 }, .{ 1, -1 }, .{ -1, 1 }, .{ -1, -1 } });
-            try expectEqual(straight, tables.computed_rook_attacks(square, occ));
-            try expectEqual(straight, tables.looked_up_rook_attacks(square, occ));
-            try expectEqual(diagonal, tables.computed_bishop_attacks(square, occ));
-            try expectEqual(diagonal, tables.looked_up_bishop_attacks(square, occ));
+            inline for (comptime std.enums.values(tables.LineMethod)) |method| {
+                try expectEqual(straight, tables.rook_attacks_by(method, square, occ));
+                try expectEqual(diagonal, tables.bishop_attacks_by(method, square, occ));
+            }
         }
     }
 }

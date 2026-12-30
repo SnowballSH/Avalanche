@@ -69,21 +69,32 @@ produce, so it needs no allocator and cannot fail. docs/CHESS960.md describes th
 
 ## Sliding attacks
 
-- `get_rook_attacks` and `get_bishop_attacks` have two implementations with the same results. x86-64
-  and the other targets look the attacks up with magic multipliers. AArch64 computes them at every
-  use (`COMPUTES_SLIDING_ATTACKS` in `tables.zig`), by the hyperbola quintessence: with `o` the
-  blockers on a line and `s` the slider, `o - s` flips the bits from the slider to the first blocker
-  above it, and the same subtraction on the reversed word does it for the side below. AArch64
-  reverses a word in one instruction (`rbit`), so a line is seven operations on registers.
-- The lookup tables are one row of 4096 entries a square for rooks and of 512 for bishops: 2.25 MiB
-  of address space on 4 KiB pages, 840 KiB of it in use. They compete with the move histories and the
-  network's rows for a second-level cache of 1 MiB. The lines of a square are 32 bytes, 2 KiB for all.
-- On a Neoverse N1 `bench` runs 3.9% more nodes per second (standard error 0.1, twelve runs of each
-  build in random order, a new process for each) and searches the same tree. Not measured on Apple
-  CPUs, where the lookups were 1.4% of `bench` on the M4 and the most to be gained is less.
-- x86-64 has no instruction that reverses the bits of a word, so it keeps the tables.
+- `get_rook_attacks` and `get_bishop_attacks` compute the attacks of a slider at every use, line by
+  line; there are no lookup tables. With `o` the blockers on a line and `s` the slider, `o - s`
+  flips the bits from the slider to the first blocker above it. For the side below, one of three
+  methods (`LineMethod` in `tables.zig`) is chosen by the CPU:
+
+  | Method | Used on | Side below |
+  |---|---|---|
+  | `reversed_bits` | AArch64 | the same subtraction on the reversed word (`rbit`): seven operations on registers a line |
+  | `reversed_bytes` | x86-64 | the same with a byte swap (`bswap`). A file or a diagonal has one square on each rank, so swapping the ranks reverses it. A rank takes the next method |
+  | `nearest_blockers` | the rest | the nearest blocker on each side, by a count of leading zeros and by the lowest set bit; the difference of the two is the line between them |
+
+- Magic lookup tables were used before: one row of 4096 entries a square for rooks and of 512 for
+  bishops, 2.25 MiB of address space on 4 KiB pages, 840 KiB of it in use. They compete with the
+  move histories and the network's rows for a second-level cache of 1 MiB, the size of it on a
+  Neoverse N1 and on Zen 4. The lines of a square are 32 bytes, 2 KiB for all.
+- On a Neoverse N1 `bench` runs 2.9% more nodes per second with `reversed_bits` than with the tables
+  and 2.6% with `reversed_bytes` (medians of twelve runs of each build in random order, a new process
+  for each; the standard error of the first is 0.2%). Computing the rooks alone gains half of it. All
+  search the same tree.
+- **x86-64 has not been timed.** What its machine code says for Zen 4: a rook costs about 29
+  operations in place of 10, all of one cycle, and its result is there 8 cycles after the blockers
+  are known. The lookup took 9 cycles and then the load, which is 4 cycles from the first-level
+  cache, 14 from the second and about 50 from the third. On an Apple M4 the lookups were 1.4% of
+  `bench`, so the most to be gained there was less.
 - The lines leave out the slider's square, which saves two operations a line, and are stored in pairs
-  by square. Taking them from the masks by file, rank and diagonal gains 3.0 to 3.6% in place of 3.9%.
+  by square. Taking them from the masks by file, rank and diagonal gained 0.3 to 0.9% less.
 
 ## King attackers
 
@@ -210,12 +221,9 @@ different load and their other shares are not comparable.
 
 ## Looked at and left as they are
 
-- **PEXT slider lookups.** BMI2 alone does not say that `pext` is fast (Zen 1 and Zen 2 run it in
-  microcode), and the x86-64-v3 release build has to serve those CPUs. Every CPU with AVX-512 has
-  a fast one, so the `avx512` release build (docs/BUILD.md) could select it soundly at compile
-  time. It was not written: the magic lookups are 1.4% of `bench` on the M4, `pext` stands in for
-  an and, a multiply and a shift and saves two small loads per lookup, and nothing here can time
-  x86.
+- **PEXT slider lookups.** `pext` stands in for an and, a multiply and a shift, but the tables keep
+  their size, and their size is what they cost. BMI2 alone does not say that `pext` is fast either
+  (Zen 1 and Zen 2 run it in microcode), and the x86-64-v3 release build has to serve those CPUs.
 - **Narrowing the repetition scan**, see above.
 - **Seeding the move generators with the stored king attackers.** Not built. They would skip a
   knight and a pawn table load and one branch of the loop that finds the pins, an estimated five
@@ -224,8 +232,6 @@ different load and their other shares are not comparable.
 - **Testing for an aligned enemy slider before the slider lookups of `in_check`.** The lookups
   do not hold anything up, since the result feeds a branch that is predicted not-in-check; a data
   dependent branch in front of them would. The undo entry removes the lookups instead.
-- **One record per square for the magic mask, multiplier and shift.** They are three arrays of
-  64 entries read at every lookup and stay in the first-level cache as they are.
 - **Testing king destinations one by one in `generate_legal_moves`.** The attack map costs one
   slider lookup per enemy slider; a square test costs two. With the two or three free squares of a
   castled king the square tests are cheaper, with an active king in an endgame the map is, and
