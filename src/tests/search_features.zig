@@ -209,12 +209,15 @@ test "go nodes: a search on one thread stops at the limit to the node" {
     for (lines) |line| {
         var f = try support.SearchFixture.init(line);
         defer f.deinit();
-        for (1..17) |checks| {
-            const limit = checks * search.LIMIT_CHECK_INTERVAL;
-            f.renew_searcher();
-            f.searcher.max_nodes = limit;
-            _ = f.run(null);
-            try expectEqual(limit, f.searcher.total_nodes());
+        for (0..17) |checks| {
+            for ([_]u64{ 0, 1, 15, 100, search.LIMIT_CHECK_INTERVAL - 1 }) |nodes_after_a_check| {
+                const limit = checks * search.LIMIT_CHECK_INTERVAL + nodes_after_a_check;
+                if (limit == 0) continue;
+                f.renew_searcher();
+                f.searcher.max_nodes = limit;
+                _ = f.run(null);
+                try expectEqual(limit, f.searcher.total_nodes());
+            }
         }
     }
 }

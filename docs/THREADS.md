@@ -109,7 +109,8 @@ Syzygy probing code was not part of this audit.
 
 Every searcher has one `stop` flag. A thread reads its own flag at the entry
 of a node, every `STOP_CHECK_INTERVAL` (16) nodes; the main thread also checks
-the clock and the node budget every `LIMIT_CHECK_INTERVAL` (1024) nodes.
+the clock and the nodes of all threads together every `LIMIT_CHECK_INTERVAL`
+(1024) nodes. It compares its own count with a node budget at every node.
 `stop_helpers` raises every helper's flag and waits for the workers.
 
 Before, helpers looked at their flag (and, through a pointer, at the main
@@ -135,8 +136,11 @@ was raised.
 load and store: load, add, store on AArch64, as for `+= 1`). The main thread
 sums the helpers' counters for `info` lines and, under a node budget, in its
 limit check; helpers do not know the budget and simply obey the stop flag.
-With no helpers the total is the main thread's own counter, so
-single-threaded `go nodes N` stops exactly where it did.
+With no helpers the total is the main thread's own counter, which it compares
+with the budget at every node, so single-threaded `go nodes N` never searches
+more than N nodes. Before, it looked only every 1024 nodes and `go nodes 4097`
+could search 5120. The last `info` line often shows fewer than were searched:
+an iteration that is cut off prints one only if it found a better move.
 
 With helpers a search overshoots its budget, typically by about 1024 nodes
 per thread: what the helpers search between two limit checks of the

@@ -748,6 +748,9 @@ pub const Searcher = struct {
     }
 
     inline fn must_unwind(self: *Searcher) bool {
+        if (self.max_nodes) |limit| {
+            if (self.shared.nodes >= limit) return true;
+        }
         if (self.shared.nodes % STOP_CHECK_INTERVAL != 0) return false;
         if (self.shared.nodes % LIMIT_CHECK_INTERVAL != 0) return @atomicLoad(bool, &self.shared.stop, .monotonic);
         return self.stop_requested() or self.hard_limit_reached();
