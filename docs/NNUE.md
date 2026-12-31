@@ -18,7 +18,16 @@ Huoshi-D is the reordered network from [OpenBench #84](https://openbench.snowbal
 After the aligned multi-layer head come 59,808 threat rows and 4,560 pawn-pair rows,
 each with 768 signed bytes. Each perspective adds its relation sum before pairwise
 activation. A change of king half rebuilds the relation sums. Otherwise the engine
-updates only affected attacks, defenses and pawn pairs from the nearest evaluated ancestor.
+updates only affected attacks, defenses and pawn pairs from the parent.
+
+A position that was in check, or whose evaluation came from the evaluation cache, has no
+sums yet. The first evaluation below it computes them (`NNUE.relate`), and every later leaf
+starts from there. When each leaf started at the nearest evaluated ancestor instead, a fifth
+of the updates crossed seven or more plies, and the bench needed 62.2 million row additions
+and subtractions instead of 34.6 million.
+
+The number of a threat row is the sum of three small table entries (`relations.zig`). A table
+over attacker, square, victim and square would be 2 MB and mostly outside the caches.
 
 The 1024-wide multi-layer examples and v2 offsets below describe Dianguang-5.
 Build it with `zig build -Dnet=nets/dianguang-5-reordered.nnue`. Switching between

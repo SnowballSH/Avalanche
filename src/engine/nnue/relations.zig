@@ -6,7 +6,22 @@ const tables = @import("../../chess/tables.zig");
 const Position = @import("../../chess/position.zig").Position;
 const Weights = [arch.relation_count][arch.HIDDEN_SIZE]i8;
 const invalid = 65535;
-var indices: [16][64][16][64]u16 = undefined;
+
+/// A threat's row is `pair_start` + `source_start` + `target_rank`: the rows of an attacker and a victim are ordered by the
+/// attacker's square, then by the attacked square. One table over all four would be 2 MB of cache misses.
+var pair_start: [16][16]u16 = undefined;
+var source_start: [16][64]u16 = undefined;
+var target_rank: [16][64][64]u8 = undefined;
+
+/// Two pieces of one type attack each other, which is one row: that of the lower square.
+inline fn threat_row(attacker: u8, from: usize, victim: u8, to: usize) u16 {
+    if ((attacker ^ victim) & 7 == 0 and from > to) return ordered_row(victim, to, attacker, from);
+    return ordered_row(attacker, from, victim, to);
+}
+
+inline fn ordered_row(attacker: u8, from: usize, victim: u8, to: usize) u16 {
+    return pair_start[attacker][victim] + source_start[attacker][from] + target_rank[attacker][from][to];
+}
 
 inline fn targets(a: types.Piece, s: types.Square, occ: u64) u64 {
     return switch (a) {
@@ -19,28 +34,26 @@ inline fn targets(a: types.Piece, s: types.Square, occ: u64) u64 {
 
 // Called after attack tables are ready, before search threads start.
 pub fn init() void {
-    @memset(std.mem.asBytes(&indices), 255);
+    @memset(std.mem.asBytes(&pair_start), 255);
     var next: u16 = 0;
     for ([_]usize{ 0, 8 }) |color| {
         for (0..5) |kind| {
             const a = color + kind;
+            var rows: u16 = 0;
+            for (0..64) |from| {
+                if (kind == 0 and (from < 8 or from >= 56)) continue;
+                source_start[a][from] = rows;
+                var mask = targets(@fromBackingInt(@intCast(a)), @fromBackingInt(@intCast(from)), 0);
+                var rank: u8 = 0;
+                while (mask != 0) : (rank += 1) target_rank[a][from][types.pop_lsb(&mask).index()] = rank;
+                rows += rank;
+            }
             for ([_]usize{ 0, 8 }) |side| {
                 for (0..5) |victim| {
                     if (kind == 0 and victim != 1 and victim != 3) continue;
                     if ((kind == 2 or kind == 3) and victim == 4) continue;
-                    const v = side + victim;
-                    for (0..64) |from| {
-                        if (kind == 0 and (from < 8 or from >= 56)) continue;
-                        var mask = targets(@fromBackingInt(@intCast(a)), @fromBackingInt(@intCast(from)), 0);
-                        while (mask != 0) {
-                            const to = types.pop_lsb(&mask).index();
-                            if (kind != victim or from < to) {
-                                indices[a][from][v][to] = next;
-                                if (kind == victim) indices[v][to][a][from] = next;
-                            }
-                            next += 1;
-                        }
-                    }
+                    pair_start[a][side + victim] = next;
+                    next += rows;
                 }
             }
         }
@@ -96,8 +109,8 @@ fn collect(pos: *const Position, flip: [2]u8, list: *List) void {
                 const to = types.pop_lsb(&hits).index();
                 const v = pos.mailbox[to].index();
                 if ((a ^ v) & 7 == 0 and from > to) continue;
-                const w = indices[a][from ^ flip[0]][v][to ^ flip[0]];
-                if (w != invalid) list.push(.{ w, indices[a ^ 8][from ^ flip[1]][v ^ 8][to ^ flip[1]] });
+                if (pair_start[a][v] == invalid) continue;
+                list.push(.{ threat_row(a, from ^ flip[0], v, to ^ flip[0]), threat_row(a ^ 8, from ^ flip[1], v ^ 8, to ^ flip[1]) });
             }
         }
     }
@@ -175,8 +188,8 @@ const Frame = struct {
             const to = types.pop_lsb(&hits).index();
             const v = self.board[to].index();
             if ((a ^ v) & 7 == 0 and from > to) continue;
-            const w = indices[a][from ^ self.flip[0]][v][to ^ self.flip[0]];
-            if (w != invalid) list.push(.{ w, indices[a ^ 8][from ^ self.flip[1]][v ^ 8][to ^ self.flip[1]] });
+            if (pair_start[a][v] == invalid) continue;
+            list.push(.{ threat_row(a, from ^ self.flip[0], v, to ^ self.flip[0]), threat_row(a ^ 8, from ^ self.flip[1], v ^ 8, to ^ self.flip[1]) });
         }
     }
 
@@ -327,4 +340,16 @@ test "Huoshi rows match Bullet under different king mirrors" {
         count += 1;
     }
     try std.testing.expectEqual(count, list.len);
+}
+
+test "Huoshi rows of two pieces of one type belong to the lower square, whatever their colours" {
+    if (!arch.threats) return error.SkipZigTest;
+    const support = @import("../../tests/support.zig");
+    support.init_tables();
+    // The white knight is on the lower square in White's view, the black one in Black's.
+    const pos = try support.position_at("k7/8/8/3n4/8/2N5/8/K7 w - - 0 1");
+    defer support.destroy_position(pos);
+    var list: List = .{};
+    collect(pos, flips(pos), &list);
+    try std.testing.expectEqualSlices(Ids, &.{.{ 2433, 2492 }}, list.slice());
 }

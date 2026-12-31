@@ -622,6 +622,26 @@ fn expect_accumulators_rebuilt(pos: *position.Position) !void {
     try expectEqual(expected, hce.evaluate_nnue(pos));
 }
 
+test "relations: a line that is evaluated only at its end has the right sums at every position" {
+    if (arch.relations == 0) return error.SkipZigTest;
+    support.init_tables();
+    const pos = try support.position_at("r3k2r/1P3ppp/8/3pP3/8/8/5PPP/R3K2R w KQk d6 0 1");
+    defer support.destroy_position(pos);
+    // En passant, both kings over the middle, a promotion with capture, castling and a check.
+    const line = [_][]const u8{ "e5d6", "e8d7", "b7a8q", "h8a8", "e1c1", "a8a1", "c1b2" };
+    var moves: [line.len]types.Move = undefined;
+    for (&moves, line) |*move, text| move.* = try support.play_uci(pos, text);
+
+    try expect_accumulators_rebuilt(pos);
+    const evaluator = &pos.evaluator.nnue_evaluator;
+    for (evaluator.storage.?.stack.states[0..evaluator.depth]) |state| try expect(state.relation_source != null);
+    var left = moves.len;
+    while (left > 0) : (left -= 1) {
+        support.undo(pos, moves[left - 1]);
+        try expect_accumulators_rebuilt(pos);
+    }
+}
+
 test "multi net: a rebuild from the cache of an unrelated position equals a scalar one" {
     support.init_tables();
     const pos = try support.new_position();
