@@ -29,6 +29,10 @@ and subtractions instead of 34.6 million.
 The number of a threat row is the sum of three small table entries (`relations.zig`). A table
 over attacker, square, victim and square would be 2 MB and mostly outside the caches.
 
+An update adds or subtracts about 7.6 rows of 12 cache lines for each side. They are fetched
+into the second-level cache as soon as a row is known. Fetching them into the first level is 3.6% slower
+on a Neoverse N1, probably because that cache can wait for fewer lines at once.
+
 The 1024-wide multi-layer examples and v2 offsets below describe Dianguang-5.
 Build it with `zig build -Dnet=nets/dianguang-5-reordered.nnue`. Switching between
 these architectures requires a rebuild because the embedded header fixes the layout.

@@ -76,7 +76,7 @@ const List = struct {
         if (self.preload) |weights| {
             inline for (0..2) |side| {
                 const row: [*]const i8 = &weights[ids[side]];
-                inline for (0..arch.HIDDEN_SIZE / 64) |line| @prefetch(row + 64 * line, .{});
+                inline for (0..arch.HIDDEN_SIZE / 64) |line| @prefetch(row + 64 * line, .{ .locality = 2 });
             }
         }
         self.rows[self.len] = ids;
