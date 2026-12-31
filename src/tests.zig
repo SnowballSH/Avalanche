@@ -546,7 +546,7 @@ test "eval: nnue weights load and dimensions" {
     support.init_tables();
     const width = weights.HIDDEN_SIZE;
     const l1_bytes = width * 128;
-    try expect(width == 1024 or width == 768);
+    try expect(width == 1024 or width == 768 or width == 512 or width == 384);
     try expect(weights.OUTPUT_SIZE == 8);
     try expect(weights.INPUT_SIZE == 768 * weights.NUM_INPUT_BUCKETS);
     try weights.validate(std.mem.asBytes(weights.MODEL));
@@ -558,7 +558,7 @@ test "eval: nnue weights load and dimensions" {
     } else {
         try expect(weights.NUM_INPUT_BUCKETS == 16);
         try expect(@sizeOf(single) == width * (2 * 12289 + 32) + 64);
-        try expect(@sizeOf(multi) == (if (width == 768) @as(usize, 19009664) else 25334400) + width * weights.arch.relation_count);
+        try expect(@sizeOf(multi) == 35_456 + width * (2 * 12289 + 128 + weights.arch.relation_count));
     }
     try expect(@offsetOf(single, "layer_1") == 0);
     try expect(@offsetOf(single, "layer_1_bias") == weights.INPUT_SIZE * weights.HIDDEN_SIZE * 2);
