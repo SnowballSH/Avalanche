@@ -33,6 +33,10 @@ An update adds or subtracts about 7.6 rows of 12 cache lines for each side. They
 into the second-level cache as soon as a row is known. Fetching them into the first level is 3.6% slower
 on a Neoverse N1, probably because that cache can wait for fewer lines at once.
 
+The width of the summing loop (`BLOCK`) has to stay a power of two. With 192 lanes LLVM takes the
+vectors apart and the whole engine is 79% slower on the N1; with 384 lanes for Zen 4 the loop grows from 360
+to 8,885 lines of assembly.
+
 The 1024-wide multi-layer examples and v2 offsets below describe Dianguang-5.
 Build it with `zig build -Dnet=nets/dianguang-5-reordered.nnue`. Switching between
 these architectures requires a rebuild because the embedded header fixes the layout.

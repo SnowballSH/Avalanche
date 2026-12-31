@@ -304,7 +304,8 @@ const Frame = struct {
 
     inline fn add_rows(start: Block, side: usize, i: usize, ids: []const Ids, weights: *const Weights) Block {
         var total = start;
-        for (ids) |row| {
+        // By pointer: a copied pair goes through the stack on x86.
+        for (ids) |*row| {
             const v: @Vector(BLOCK, i8) = weights[row[side]][i..][0..BLOCK].*;
             total +%= @as(Block, v);
         }
