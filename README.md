@@ -132,9 +132,9 @@ https://github.com/SnowballSH/Avalanche/releases.
 
 All Neural Networks used by Avalanche are trained through self-play. There have been several generations of reinforcement learning, listed below by codenames:
 
-- Huoshi-D 火石 (default)
-  - `(768x16 + threats + pawn pairs) -> 768 -> pairwise -> 16x2 -> 32 -> 1x8`
-  - Trained from scratch for 120 superbatches on the R2 self-play data
+- Huoshi-E400 火石 (default)
+  - `(768x16 + threats + pawn pairs) -> 512 -> pairwise -> 16x2 -> 32 -> 1x8`
+  - Trained from scratch for 400 superbatches on the R2 self-play data
 - Dianguang-5 电光
   - `768x16 -> 1024 -> pairwise -> 16x2 -> 32 -> 1x8`
   - Dianguang-4's data and recipe, trained for 1,200 superbatches instead of 800

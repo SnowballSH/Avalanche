@@ -6,17 +6,17 @@ time.
 | Head | Network | Selected by |
 |---|---|---|
 | single | `(768x16hm -> 1024)x2 -> SCReLU -> 1x8` | `-Dhead=single`, `TRAIN_ARCH=single` |
-| multi (default build) | `(768x16hm + threats + pawn pairs -> 768)x2 -> pairwise CReLU -> L1(768 -> 16) -> [CReLU, CReLU²] -> L2(32 -> 32) CReLU -> L3(32 -> 1)`, L1 to L3 x8 | `-Dhead=multi`, `TRAIN_ARCH=multi` |
+| multi (default build) | `(768x16hm + threats + pawn pairs -> 512)x2 -> pairwise CReLU -> L1(512 -> 16) -> [CReLU, CReLU²] -> L2(32 -> 32) CReLU -> L3(32 -> 1)`, L1 to L3 x8 | `-Dhead=multi`, `TRAIN_ARCH=multi` |
 
 `-Dhead` defaults to `auto`: the head of the `-Dnet` file, recognised by its header. So
 `zig build -Dnet=multi.nnue` and `make EVALFILE=multi.nnue` build a multi-layer engine with no other
-flag, and the default build (`nets/huoshi-d.nnue`) is multi-layer. An explicit `-Dhead` that
+flag, and the default build (`nets/huoshi-e400.nnue`) is multi-layer. An explicit `-Dhead` that
 contradicts the file is a compile error.
 
-Huoshi-D is the reordered network from [OpenBench #84](https://openbench.snowballsh.com/test/84/)
-(`45C4C6B0`). Its v3 header stores width 768 at byte 20 and relation mask 3 at byte 60.
+Huoshi-E400 is the reordered network from [OpenBench #89](https://openbench.snowballsh.com/test/89/)
+(`F4D19331`). Its v3 header stores width 512 at byte 20 and relation mask 3 at byte 60.
 After the aligned multi-layer head come 59,808 threat rows and 4,560 pawn-pair rows,
-each with 768 signed bytes. Each perspective adds its relation sum before pairwise
+each with 512 signed bytes. Each perspective adds its relation sum before pairwise
 activation. A change of king half rebuilds the relation sums. Otherwise the engine
 updates only affected attacks, defenses and pawn pairs from the parent.
 

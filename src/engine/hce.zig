@@ -12,7 +12,7 @@ pub inline fn is_near_mate(score: i32) bool {
 pub const EVAL_SCALE_UNIT: i32 = 1000;
 
 /// The scale the default network was tested with, `EVAL_SCALE_UNIT` for its output as it is.
-pub const DEFAULT_EVAL_SCALE: i32 = if (@import("nnue/arch.zig").relations == 3) 1002 else EVAL_SCALE_UNIT;
+pub const DEFAULT_EVAL_SCALE: i32 = if (@import("nnue/arch.zig").relations == 3) 996 else EVAL_SCALE_UNIT;
 pub const MIN_EVAL_SCALE: i32 = 500;
 pub const MAX_EVAL_SCALE: i32 = 2000;
 

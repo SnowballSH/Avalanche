@@ -44,7 +44,7 @@ command is an error: nothing is run, a usage message goes to standard error and 
 | Skill Level | spin | 20 | 0–20 |
 | SyzygyPath, SyzygyProbeDepth, SyzygyProbeLimit, Syzygy50MoveRule | | | tablebases; an empty `SyzygyPath` (or `<empty>`) unloads them; unavailable on wasm |
 | EvalFile | string | `<embedded>` | load a network file at runtime (same architecture as the embedded net); `<embedded>` or an empty value restores the built-in net; unavailable on wasm |
-| EvalScale | spin | 1002 | 500–2000, permille multiplier on the network output, see [DATAGEN.md](DATAGEN.md#network-eval-scale); changing it clears the hash |
+| EvalScale | spin | 996 | 500–2000, permille multiplier on the network output, see [DATAGEN.md](DATAGEN.md#network-eval-scale); changing it clears the hash |
 | UCI_ShowWDL | check | false | |
 | Contempt | spin | 0 | |
 
@@ -107,7 +107,7 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
 - **Network name**: every `go` (and `eval`) starts with
   `info string NNUE evaluation using <name> (<architecture>, <size> MiB)`,
   where `<name>` is the stem of the `-Dnet` file the binary embeds (e.g.
-  `huoshi-d`) or the file name of the network loaded with `EvalFile`. As in
+  `huoshi-e400`) or the file name of the network loaded with `EvalFile`. As in
   Stockfish, this lets a log or a GUI show which network produced an analysis.
 - **EvalFile**: a file is validated (architecture, exact size, weight ranges)
   into a temporary buffer before it replaces the active network, so a bad file
