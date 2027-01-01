@@ -34,14 +34,14 @@ The default network is named in one place, the `DEFAULT_NET` line of `build.zig`
 
 ## What a release build is compiled with
 
-`--release=fast` selects `ReleaseFast` and leaves every other code generation option to the
-compiler. All Zig code is one LLVM module, so calls between files are inlined without LTO; the C
+`--release=fast` selects `ReleaseFast`. `build.zig` drops the frame pointers of such a build and
+leaves every other code generation option to the compiler. All Zig code is one LLVM module, so calls between files are inlined without LTO; the C
 code is a second object (`-O3 -std=gnu11`) that the search never enters outside a tablebase probe.
 What the compiler resolves, read off the binaries, and what changing it does:
 
 | Setting | What `--release=fast` gives | Changed to | Effect |
 |---|---|---|---|
-| Frame pointers | kept: 543 of 673 functions set up `x29` on AArch64 macOS, 1000 in a static AArch64 Linux binary, 1100 `mov %rsp, %rbp` on x86-64 | `omit_frame_pointer = true` | 0.43% fewer instructions in `bench` on the M4 (three pairs: 0.40 to 0.47%); 1.1 KB less text. Not applied: see below |
+| Frame pointers | dropped by `build.zig`. The compiler's own choice is to keep them: 543 of 673 functions set up `x29` on AArch64 macOS, 1000 in a static AArch64 Linux binary, 1100 `mov %rsp, %rbp` on x86-64 | `omit_frame_pointer = true`, applied | +1.3% nodes per second on a Neoverse N1 (standard error 0.2%); 0.43% fewer instructions in `bench` on the M4 |
 | Unwind tables | `async` (`.eh_frame`: 39.5 KB on macOS, 66 KB on Linux) | `unwind_tables = .none` | 33 KB smaller on macOS, 13 KB on Linux; instructions within the spread between runs (-0.4% to +0.1%) |
 | Stack protector, stack probes, error return traces, C undefined-behaviour checks, Valgrind requests | all off | each set off explicitly | the identical binary: these are the defaults |
 | Debug information | kept. ELF: 8.2 MB of DWARF in a 35.0 MB file. Mach-O: the symbol table, 0.26 MB. Windows: a separate `.pdb` | `-Dstrip=true` | 26.8 MB on Linux. The code that would read the debug information for a crash report goes too (134 KB of text on macOS), nothing the search runs: instructions within the spread. The release script strips; a development build keeps its symbols for profilers |
@@ -56,9 +56,10 @@ wall time and cycles were useless (the same binary varied by more than 20% in cy
 instructions of one binary varied by 0.3 to 0.5% between runs. The binaries were built from commit
 870eeab with only the build changes this document describes: the function counts and sizes in the
 table are not those of a build that also has the later changes.
-Nothing here is a measured gain in time, so `build.zig` sets none of it. Frame pointers are the one
-worth timing on a quiet x86-64 machine: there the prologue is three instructions and `rbp` becomes
-a general register, and a profiler that walks frames is the price.
+Nothing else here is a measured gain in time, so `build.zig` sets only the frame pointers. On x86-64,
+where the prologue is three instructions and `rbp` becomes a general register, that has not been
+timed. The price is that a profiler cannot walk the frames; the unwind tables are still there for one
+that reads them. Debug and safe builds keep their frame pointers.
 
 ## CPU baselines
 

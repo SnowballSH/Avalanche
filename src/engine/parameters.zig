@@ -95,16 +95,25 @@ pub const TunableParams = [_]Tunable{
     .{ .name = "LMRCorrectionMargin", .value = 24, .min_value = 8, .max_value = 80, .c_end = 4, .worth_tuning = true },
     .{ .name = "LMRHistoryDivisor", .value = 8020, .min_value = 3072, .max_value = 16384, .c_end = 460, .worth_tuning = true },
 
-    .{ .name = "HistoryBonusMultiplier", .value = 404, .min_value = 160, .max_value = 700, .c_end = 27, .worth_tuning = true },
-    .{ .name = "HistoryBonusOffset", .value = 329, .min_value = 0, .max_value = 768, .c_end = 38, .worth_tuning = true },
-    .{ .name = "HistoryBonusMax", .value = 1997, .min_value = 768, .max_value = 3072, .c_end = 115, .worth_tuning = true },
-    .{ .name = "EvalSwingMultiplier", .value = 11, .min_value = 0, .max_value = 24, .c_end = 1, .worth_tuning = true },
+    .{ .name = "CaptureBonusMultiplier", .value = 404, .min_value = 160, .max_value = 700, .c_end = 27, .worth_tuning = true },
+    .{ .name = "CaptureBonusOffset", .value = 329, .min_value = 0, .max_value = 768, .c_end = 38, .worth_tuning = true },
+    .{ .name = "CaptureBonusMax", .value = 1997, .min_value = 768, .max_value = 3072, .c_end = 115, .worth_tuning = true },
+    .{ .name = "QuietBonusMultiplier", .value = 808, .min_value = 300, .max_value = 1400, .c_end = 55, .worth_tuning = true },
+    .{ .name = "QuietBonusOffset", .value = 165, .min_value = 0, .max_value = 768, .c_end = 38, .worth_tuning = true },
+    .{ .name = "QuietBonusMax", .value = 4000, .min_value = 1500, .max_value = 4096, .c_end = 130, .worth_tuning = true },
+    .{ .name = "QuietMalusPercent", .value = 70, .min_value = 30, .max_value = 100, .c_end = 5, .worth_tuning = true },
+    .{ .name = "MainHistoryPercent", .value = 140, .min_value = 60, .max_value = 200, .c_end = 7, .worth_tuning = true },
+    .{ .name = "PawnHistoryPercent", .value = 143, .min_value = 60, .max_value = 200, .c_end = 7, .worth_tuning = true },
+    .{ .name = "UnansweredMainPercent", .value = 200, .min_value = 0, .max_value = 200, .c_end = 10, .worth_tuning = true },
+    .{ .name = "UnansweredPawnPercent", .value = 72, .min_value = 0, .max_value = 200, .c_end = 9, .worth_tuning = true },
+    .{ .name = "EvalSwingMultiplier", .value = 44, .min_value = 0, .max_value = 96, .c_end = 4, .worth_tuning = true },
     .{ .name = "EvalSwingOffset", .value = 170, .min_value = 0, .max_value = 1000, .c_end = 50, .worth_tuning = true },
     .{ .name = "EvalSwingMax", .value = 1200, .min_value = 200, .max_value = 3072, .c_end = 100, .worth_tuning = true },
     .{ .name = "HistoryGravityMax", .value = 15649, .min_value = 8192, .max_value = 29000, .c_end = 1200, .worth_tuning = true },
 
     .{ .name = "MovepickSEEMargin", .value = 91, .min_value = 0, .max_value = 220, .c_end = 11, .worth_tuning = true },
     .{ .name = "QSSEEMargin", .value = 28, .min_value = 0, .max_value = 120, .c_end = 6, .worth_tuning = true },
+    .{ .name = "SafeCheckBonus", .value = 22000, .min_value = 0, .max_value = 40000, .c_end = 1700, .worth_tuning = true },
     .{ .name = "ContHistWeight1", .value = 194, .min_value = 32, .max_value = 256, .c_end = 11, .worth_tuning = true },
     .{ .name = "ContHistWeight2", .value = 133, .min_value = 32, .max_value = 256, .c_end = 11, .worth_tuning = true },
     .{ .name = "ContHistWeight4", .value = 128, .min_value = 32, .max_value = 256, .c_end = 11, .worth_tuning = true },
@@ -205,9 +214,17 @@ pub var HindsightMargin: i32 = int_default("HindsightMargin");
 pub var LMRCorrectionMargin: i32 = int_default("LMRCorrectionMargin");
 pub var LMRHistoryDivisor: i32 = int_default("LMRHistoryDivisor");
 
-pub var HistoryBonusMultiplier: i32 = int_default("HistoryBonusMultiplier");
-pub var HistoryBonusOffset: i32 = int_default("HistoryBonusOffset");
-pub var HistoryBonusMax: i32 = int_default("HistoryBonusMax");
+pub var CaptureBonusMultiplier: i32 = int_default("CaptureBonusMultiplier");
+pub var CaptureBonusOffset: i32 = int_default("CaptureBonusOffset");
+pub var CaptureBonusMax: i32 = int_default("CaptureBonusMax");
+pub var QuietBonusMultiplier: i32 = int_default("QuietBonusMultiplier");
+pub var QuietBonusOffset: i32 = int_default("QuietBonusOffset");
+pub var QuietBonusMax: i32 = int_default("QuietBonusMax");
+pub var QuietMalusPercent: i32 = int_default("QuietMalusPercent");
+pub var MainHistoryPercent: i32 = int_default("MainHistoryPercent");
+pub var PawnHistoryPercent: i32 = int_default("PawnHistoryPercent");
+pub var UnansweredMainPercent: i32 = int_default("UnansweredMainPercent");
+pub var UnansweredPawnPercent: i32 = int_default("UnansweredPawnPercent");
 pub var EvalSwingMultiplier: i32 = int_default("EvalSwingMultiplier");
 pub var EvalSwingOffset: i32 = int_default("EvalSwingOffset");
 pub var EvalSwingMax: i32 = int_default("EvalSwingMax");
@@ -215,6 +232,7 @@ pub var HistoryGravityMax: i32 = int_default("HistoryGravityMax");
 
 pub var MovepickSEEMargin: i32 = int_default("MovepickSEEMargin");
 pub var QSSEEMargin: i32 = int_default("QSSEEMargin");
+pub var SafeCheckBonus: i32 = int_default("SafeCheckBonus");
 pub var ContHistWeight1: i32 = int_default("ContHistWeight1");
 pub var ContHistWeight2: i32 = int_default("ContHistWeight2");
 pub var ContHistWeight4: i32 = int_default("ContHistWeight4");
@@ -261,4 +279,13 @@ comptime {
             @compileError("tunable '" ++ t.name ++ "' must stay non-negative for UCI spin options");
         }
     }
+}
+
+/// The limits of a tunable, for checks at compile time.
+pub fn limits_of(comptime name: []const u8) struct { least: i32, greatest: i32 } {
+    @setEvalBranchQuota(1 << 20);
+    for (TunableParams) |tunable| {
+        if (std.mem.eql(u8, tunable.name, name)) return .{ .least = tunable.min_value, .greatest = tunable.max_value };
+    }
+    @compileError("no tunable named " ++ name);
 }

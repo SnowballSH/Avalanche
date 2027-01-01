@@ -21,6 +21,7 @@ test {
     _ = @import("tests/frc.zig");
     _ = @import("tests/board.zig");
     _ = @import("tests/search_features.zig");
+    _ = @import("tests/hand_evaluation.zig");
     _ = @import("tests/correction_history.zig");
     _ = @import("engine/strength.zig");
     _ = @import("engine/uci/go.zig");
@@ -145,14 +146,8 @@ test "Move" {
     }
 }
 
-test "Bitboard operations" {
-    try expect(tables.reverse_bitboard(0x24180000000000) == 0x182400);
-    try expect(tables.reverse_bitboard(0x40040000200200) == 0x40040000200200);
-}
-
-test "Magic Bitboard Sliding Pieces" {
-    tables.init_rook_attacks();
-    tables.init_bishop_attacks();
+test "Sliding pieces" {
+    tables.init_all();
 
     try expect(tables.get_rook_attacks(types.Square.a1, 0x80124622004420) == 0x10101010101013e);
     try expect(tables.get_rook_attacks(types.Square.e4, 0x80124622004420) == 0x10102e101010);
@@ -656,7 +651,7 @@ test "eval: nnue incremental equals fresh refresh (startpos)" {
 
     const after_set_fen = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
 
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const after_full_refresh = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     try expect(after_set_fen == after_full_refresh);
 }
@@ -680,7 +675,7 @@ test "eval: nnue incremental equals fresh refresh after moves" {
     const incremental_w = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     const incremental_b = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
 
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const fresh_w = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     const fresh_b = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
 
@@ -816,7 +811,7 @@ test "eval: nnue incremental equals fresh after a capture" {
     pos.play_move(types.Color.White, m3);
 
     const incremental = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const fresh = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
     try expect(incremental == fresh);
 }

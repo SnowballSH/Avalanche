@@ -72,52 +72,26 @@ pub fn init() void {
     std.debug.assert(count == 3668);
 }
 
-pub fn has_upcoming_repetition(pos: *const position.Position, hash_history: []const u64, ply: u32) bool {
-    const occ = pos.all_all_pieces();
-    const original = pos.hash;
-    const fifty = pos.history[pos.game_ply].fifty;
+/// Whether the side to move can go back to an earlier position with one move. The last key of `hash_history`
+/// is the position's own.
+pub fn has_upcoming_repetition(pos: *const position.Position, hash_history: []const u64) bool {
+    const last = hash_history.len -| 1;
+    const reach = @min(pos.history[pos.game_ply].fifty, last);
+    if (reach < 3) return false;
 
-    const hist_len = hash_history.len;
-    if (hist_len < 4) return false;
+    // 0 where the opponent's moves since the earlier position cancel out. Otherwise the one move that is
+    // missing can be a move of the opponent's piece.
+    var opponents_moves = pos.hash ^ hash_history[last - 1] ^ zobrist.TurnHash;
+    var back: usize = 3;
+    while (back <= reach) : (back += 2) {
+        const earlier = hash_history[last - back];
+        opponents_moves ^= hash_history[last - back + 1] ^ earlier ^ zobrist.TurnHash;
+        if (opponents_moves != 0) continue;
 
-    const max_back: usize = @min(@as(usize, @intCast(fifty)), hist_len - 1);
-    if (max_back < 3) return false;
-
-    const ply_usize = @as(usize, @intCast(ply));
-    if (ply_usize >= hist_len) return false;
-    const root_index: usize = hist_len - 1 - ply_usize;
-
-    var i: usize = 3;
-    while (i <= max_back) : (i += 2) {
-        const idx = hist_len - 1 - i;
-        const cur = hash_history[idx];
-
-        const diff = original ^ cur;
-        var slot = h1(diff);
-        if (diff != keys[slot]) {
-            slot = h2(diff);
-        }
-
-        if (diff != keys[slot]) {
-            continue;
-        }
-
-        const move = moves[slot];
-        const from_sq = decode_from(move);
-        const to_sq = decode_to(move);
-
-        if (occ & tables.SquaresBetween[from_sq][to_sq] != 0) {
-            continue;
-        }
-
-        if (idx > root_index) {
-            return true;
-        }
-
-        const move_sqs = types.SquareIndexBB[from_sq] | types.SquareIndexBB[to_sq];
-        if (pos.occupancy[@backingInt(pos.turn)] & move_sqs != 0) {
-            return true;
-        }
+        const own_move = pos.hash ^ earlier;
+        const slot = if (keys[h1(own_move)] == own_move) h1(own_move) else h2(own_move);
+        if (keys[slot] != own_move) continue;
+        if (pos.all_all_pieces() & tables.SquaresBetween[decode_from(moves[slot])][decode_to(moves[slot])] == 0) return true;
     }
     return false;
 }

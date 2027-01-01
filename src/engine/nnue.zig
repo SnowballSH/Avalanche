@@ -1,7 +1,6 @@
 const std = @import("std");
 const platform = @import("../platform.zig");
 const large_memory = platform.large_memory;
-const builtin = @import("builtin");
 pub const weights = @import("weights.zig");
 const arch = @import("nnue/arch.zig");
 const types = @import("../chess/types.zig");
@@ -316,9 +315,6 @@ comptime {
 pub const NNUE = struct {
     storage: ?*align(large_memory.ALIGNMENT) Storage = null,
     depth: u16 = 0,
-    recording: bool = false,
-    in_undo: bool = false,
-    piece_count: u8 = 0,
     finny: FinnyTable = if (weights.NUM_INPUT_BUCKETS > 1) undefined else {},
     finny_ready: bool = false,
 
@@ -372,11 +368,9 @@ pub const NNUE = struct {
         if (self.depth + 1 == STACK_CAP) self.rebase(pos);
         self.depth += 1;
         self.frame_state().* = .{};
-        self.recording = true;
     }
 
     pub inline fn commit(self: *NNUE, pos: *const position.Position, comptime mover: types.Color, king_moved: bool, gives_check: bool) void {
-        self.recording = false;
         if (comptime weights.NUM_INPUT_BUCKETS > 1) {
             if (king_moved) self.flag_king_bucket_change(pos, mover);
         }
@@ -415,28 +409,12 @@ pub const NNUE = struct {
         }
     }
 
-    inline fn change(self: *NNUE, comptime added: usize, comptime removed: usize, adds: [added]Feature, subs: [removed]Feature) void {
-        if (self.in_undo) return;
-        if (self.recording) self.frame_state().record(added, removed, adds, subs) else self.frame_state().* = .stale;
+    pub inline fn record(self: *NNUE, comptime added: usize, comptime removed: usize, adds: [added]Feature, subs: [removed]Feature) void {
+        self.frame_state().record(added, removed, adds, subs);
     }
 
-    pub inline fn toggle(self: *NNUE, comptime on: bool, piece: types.Piece, sq: types.Square) void {
-        if (on) {
-            self.piece_count += 1;
-        } else {
-            self.piece_count -= 1;
-        }
-        const feature: Feature = .{ .piece = piece, .square = sq };
-        if (on) self.change(1, 0, .{feature}, .{}) else self.change(0, 1, .{}, .{feature});
-    }
-
-    pub inline fn move(self: *NNUE, pc: types.Piece, from: types.Square, to: types.Square) void {
-        self.change(1, 1, .{.{ .piece = pc, .square = to }}, .{.{ .piece = pc, .square = from }});
-    }
-
-    pub inline fn capture(self: *NNUE, captured: types.Piece, pc: types.Piece, from: types.Square, to: types.Square) void {
-        self.piece_count -= 1;
-        self.change(1, 2, .{.{ .piece = pc, .square = to }}, .{ .{ .piece = pc, .square = from }, .{ .piece = captured, .square = to } });
+    pub inline fn mark_stale(self: *NNUE) void {
+        self.frame_state().* = .stale;
     }
 
     fn materialize(self: *NNUE, pos: *const position.Position) void {
@@ -498,8 +476,6 @@ pub const NNUE = struct {
 
     pub fn refresh_accumulator(self: *NNUE, pos: *const position.Position) void {
         self.follow_network();
-        self.recording = false;
-        self.piece_count = @intCast(types.popcount_usize(pos.all_all_pieces()));
         inline for (.{ types.Color.White, types.Color.Black }) |perspective| self.rebuild_perspective(pos, perspective);
         self.frame_state().* = .fresh;
     }
@@ -596,10 +572,7 @@ pub const NNUE = struct {
 
     pub fn evaluate_uncached(self: *NNUE, comptime turn: types.Color, pos: *const position.Position) i32 {
         const acc = self.accumulator(pos);
-        if (comptime builtin.mode == .debug) {
-            std.debug.assert(self.piece_count == types.popcount_usize(pos.all_all_pieces()));
-        }
-        const bucket = arch.output_bucket(self.piece_count);
+        const bucket = arch.output_bucket(@intCast(types.popcount_usize(pos.all_all_pieces())));
 
         const own = if (turn == types.Color.White) &acc.white else &acc.black;
         const opp = if (turn == types.Color.White) &acc.black else &acc.white;

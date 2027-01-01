@@ -88,7 +88,7 @@ pub const Position = struct {
     }
 
     pub fn refresh_evaluation(self: *Position) void {
-        self.evaluator.full_refresh(self);
+        self.evaluator.nnue_evaluator.refresh_accumulator(self);
     }
 
     pub fn deinit(self: *Position) void {
@@ -112,8 +112,7 @@ pub const Position = struct {
 
     pub fn rebuild_evaluation(self: *Position) void {
         self.evaluator.nnue_evaluator.depth = 0;
-        self.evaluator.need_hce = false;
-        self.evaluator.full_refresh(self);
+        self.evaluator.nnue_evaluator.refresh_accumulator(self);
     }
 
     pub fn reset(self: *Position) void {
@@ -192,7 +191,7 @@ pub const Position = struct {
             .Black => self.king_attackers(.Black),
         };
 
-        self.evaluator.full_refresh(self);
+        self.evaluator.nnue_evaluator.refresh_accumulator(self);
     }
 
     fn parse_fullmove(field: []const u8) u32 {
@@ -390,65 +389,84 @@ pub const Position = struct {
         return k ^ zobrist.ZobristTable[pc.index()][from] ^ zobrist.ZobristTable[pc.index()][to];
     }
 
+    /// What a change of the board belongs to. `undo_move` restores the keys and the network's inputs as a whole, and
+    /// after an edit the network's inputs are computed anew.
+    const Change = enum { play, undo, edit };
+
     pub inline fn add_piece(self: *Position, pc: types.Piece, sq: types.Square) void {
-        self.place(pc, sq, true);
+        self.place(pc, sq, .edit);
     }
 
     pub inline fn remove_piece(self: *Position, sq: types.Square) void {
-        self.lift(sq, true);
+        self.lift(sq, .edit);
     }
 
-    inline fn move_piece(self: *Position, from: types.Square, to: types.Square) void {
+    inline fn play_capture(self: *Position, from: types.Square, to: types.Square) void {
         const captured = self.mailbox[to.index()];
-        if (captured != types.Piece.NO_PIECE) {
-            const moving = self.mailbox[from.index()];
-            self.evaluator.capture_piece(captured, moving, from, to);
+        const moving = self.mailbox[from.index()];
+        std.debug.assert(captured != types.Piece.NO_PIECE and moving != types.Piece.NO_PIECE);
+        self.evaluator.nnue_evaluator.record(1, 2, .{.{ .piece = moving, .square = to }}, .{ .{ .piece = moving, .square = from }, .{ .piece = captured, .square = to } });
 
-            self.toggle_keys(captured, zobrist.ZobristTable[captured.index()][to.index()]);
-            self.piece_bitboards[captured.index()] &= ~types.SquareIndexBB[to.index()];
-            self.occupancy[@backingInt(captured.color())] &= ~types.SquareIndexBB[to.index()];
+        self.toggle_keys(captured, zobrist.ZobristTable[captured.index()][to.index()]);
+        self.piece_bitboards[captured.index()] &= ~types.SquareIndexBB[to.index()];
+        self.occupancy[@backingInt(captured.color())] &= ~types.SquareIndexBB[to.index()];
 
-            self.toggle_keys(moving, zobrist.ZobristTable[moving.index()][from.index()] ^ zobrist.ZobristTable[moving.index()][to.index()]);
-            self.piece_bitboards[moving.index()] ^= types.SquareIndexBB[from.index()] | types.SquareIndexBB[to.index()];
-            self.occupancy[@backingInt(moving.color())] ^= types.SquareIndexBB[from.index()] | types.SquareIndexBB[to.index()];
-            self.mailbox[to.index()] = moving;
-            self.mailbox[from.index()] = types.Piece.NO_PIECE;
-        } else {
-            self.move_piece_quiet(from, to);
-        }
+        self.toggle_keys(moving, zobrist.ZobristTable[moving.index()][from.index()] ^ zobrist.ZobristTable[moving.index()][to.index()]);
+        self.piece_bitboards[moving.index()] ^= types.SquareIndexBB[from.index()] | types.SquareIndexBB[to.index()];
+        self.occupancy[@backingInt(moving.color())] ^= types.SquareIndexBB[from.index()] | types.SquareIndexBB[to.index()];
+        self.mailbox[to.index()] = moving;
+        self.mailbox[from.index()] = types.Piece.NO_PIECE;
     }
 
-    inline fn move_piece_quiet(self: *Position, from: types.Square, to: types.Square) void {
-        self.relocate(from, to, true);
-    }
-
-    inline fn place(self: *Position, pc: types.Piece, sq: types.Square, comptime keyed: bool) void {
+    inline fn place(self: *Position, pc: types.Piece, sq: types.Square, comptime change: Change) void {
         std.debug.assert(pc != types.Piece.NO_PIECE);
-        self.evaluator.add_piece(pc, sq, self);
+        switch (change) {
+            .play => self.evaluator.nnue_evaluator.record(1, 0, .{.{ .piece = pc, .square = sq }}, .{}),
+            .edit => self.evaluator.nnue_evaluator.mark_stale(),
+            .undo => {},
+        }
         self.mailbox[sq.index()] = pc;
         self.piece_bitboards[pc.index()] |= types.SquareIndexBB[sq.index()];
         self.occupancy[@backingInt(pc.color())] |= types.SquareIndexBB[sq.index()];
-        if (keyed) self.toggle_keys(pc, zobrist.ZobristTable[pc.index()][sq.index()]);
+        if (change != .undo) self.toggle_keys(pc, zobrist.ZobristTable[pc.index()][sq.index()]);
     }
 
-    inline fn lift(self: *Position, sq: types.Square, comptime keyed: bool) void {
-        self.evaluator.remove_piece(sq, self);
+    inline fn lift(self: *Position, sq: types.Square, comptime change: Change) void {
         const pc = self.mailbox[sq.index()];
-        if (keyed) self.toggle_keys(pc, zobrist.ZobristTable[pc.index()][sq.index()]);
+        std.debug.assert(pc != types.Piece.NO_PIECE);
+        switch (change) {
+            .play => self.evaluator.nnue_evaluator.record(0, 1, .{}, .{.{ .piece = pc, .square = sq }}),
+            .edit => self.evaluator.nnue_evaluator.mark_stale(),
+            .undo => {},
+        }
+        if (change != .undo) self.toggle_keys(pc, zobrist.ZobristTable[pc.index()][sq.index()]);
         self.piece_bitboards[pc.index()] &= ~types.SquareIndexBB[sq.index()];
         self.occupancy[@backingInt(pc.color())] &= ~types.SquareIndexBB[sq.index()];
         self.mailbox[sq.index()] = types.Piece.NO_PIECE;
     }
 
-    inline fn relocate(self: *Position, from: types.Square, to: types.Square, comptime keyed: bool) void {
+    inline fn relocate(self: *Position, from: types.Square, to: types.Square, comptime change: Change) void {
         const moving = self.mailbox[from.index()];
         std.debug.assert(moving != types.Piece.NO_PIECE);
-        self.evaluator.move_piece_quiet(from, to, self);
-        if (keyed) self.toggle_keys(moving, zobrist.ZobristTable[moving.index()][from.index()] ^ zobrist.ZobristTable[moving.index()][to.index()]);
+        if (change == .play) self.evaluator.nnue_evaluator.record(1, 1, .{.{ .piece = moving, .square = to }}, .{.{ .piece = moving, .square = from }});
+        if (change != .undo) self.toggle_keys(moving, zobrist.ZobristTable[moving.index()][from.index()] ^ zobrist.ZobristTable[moving.index()][to.index()]);
         self.piece_bitboards[moving.index()] ^= types.SquareIndexBB[from.index()] | types.SquareIndexBB[to.index()];
         self.occupancy[@backingInt(moving.color())] ^= types.SquareIndexBB[from.index()] | types.SquareIndexBB[to.index()];
         self.mailbox[to.index()] = moving;
         self.mailbox[from.index()] = types.Piece.NO_PIECE;
+    }
+
+    /// The squares from which a piece of each type would attack the king of the side that is not `mover`, indexed by piece type.
+    pub const CheckSquares = [6]types.Bitboard;
+
+    pub inline fn check_squares(self: *const Position, comptime mover: types.Color) CheckSquares {
+        const opponent = comptime mover.invert();
+        const occupied = self.all_pieces(types.Color.White) | self.all_pieces(types.Color.Black);
+        const king: types.Square = @fromBackingInt(@intCast(@ctz(self.piece_bitboards[types.Piece.new_comptime(opponent, types.PieceType.King).index()])));
+        const diagonal = tables.get_attacks(types.PieceType.Bishop, king, occupied);
+        const orthogonal = tables.get_attacks(types.PieceType.Rook, king, occupied);
+        const knight = tables.get_attacks(types.PieceType.Knight, king, occupied);
+        return .{ tables.get_pawn_attacks(opponent, king), knight, diagonal, orthogonal, diagonal | orthogonal, 0 };
     }
 
     pub inline fn diagonal_sliders(self: *const Position, comptime color: types.Color) types.Bitboard {
@@ -544,13 +562,13 @@ pub const Position = struct {
         const to = move.get_to();
         const flags = move.get_flags();
         if (flags == types.MoveFlags.QUIET) {
-            self.move_piece_quiet(from, to);
+            self.relocate(from, to, .play);
         } else if (flags == types.MoveFlags.CAPTURE) {
             undo.captured = self.mailbox[to.index()];
-            self.move_piece(from, to);
+            self.play_capture(from, to);
         } else switch (flags) {
             types.MoveFlags.DOUBLE_PUSH => {
-                self.move_piece_quiet(from, to);
+                self.relocate(from, to, .play);
 
                 const opp = if (color == types.Color.White) types.Color.Black else types.Color.White;
                 const ep_target = from.add(types.Direction.North.relative_dir(color));
@@ -560,19 +578,19 @@ pub const Position = struct {
                 }
             },
             types.MoveFlags.OO, types.MoveFlags.OOO => {
-                self.castle(color, castling.side_of(flags), false);
+                self.castle(color, castling.side_of(flags), .play);
             },
             types.MoveFlags.EN_PASSANT => {
-                self.move_piece_quiet(from, to);
-                self.remove_piece(to.add(types.Direction.South.relative_dir(color)));
+                self.relocate(from, to, .play);
+                self.lift(to.add(types.Direction.South.relative_dir(color)), .play);
             },
             else => {
-                self.remove_piece(from);
+                self.lift(from, .play);
                 if (move.is_capture()) {
                     undo.captured = self.mailbox[to.index()];
-                    self.remove_piece(to);
+                    self.lift(to, .play);
                 }
-                self.add_piece(types.Piece.new(color, flags.promote_type()), to);
+                self.place(types.Piece.new(color, flags.promote_type()), to, .play);
             },
         }
 
@@ -590,11 +608,7 @@ pub const Position = struct {
     }
 
     pub fn undo_move(self: *Position, comptime color: types.Color, move: types.Move) void {
-        self.evaluator.nnue_evaluator.in_undo = true;
-        defer {
-            self.evaluator.nnue_evaluator.in_undo = false;
-            self.evaluator.nnue_evaluator.pop();
-        }
+        self.evaluator.nnue_evaluator.pop();
         const undo = &self.history[self.game_ply];
         const from = move.get_from();
         const to = move.get_to();
@@ -602,26 +616,26 @@ pub const Position = struct {
         const opp = if (color == types.Color.White) types.Color.Black else types.Color.White;
 
         if (flags == types.MoveFlags.QUIET) {
-            self.relocate(to, from, false);
+            self.relocate(to, from, .undo);
         } else if (flags == types.MoveFlags.CAPTURE) {
-            self.relocate(to, from, false);
-            self.place(undo.captured, to, false);
+            self.relocate(to, from, .undo);
+            self.place(undo.captured, to, .undo);
         } else switch (flags) {
             types.MoveFlags.DOUBLE_PUSH => {
-                self.relocate(to, from, false);
+                self.relocate(to, from, .undo);
             },
             types.MoveFlags.OO, types.MoveFlags.OOO => {
-                self.castle(color, castling.side_of(flags), true);
+                self.castle(color, castling.side_of(flags), .undo);
             },
             types.MoveFlags.EN_PASSANT => {
-                self.relocate(to, from, false);
-                self.place(types.Piece.new_comptime(opp, types.PieceType.Pawn), to.add(types.Direction.South.relative_dir(color)), false);
+                self.relocate(to, from, .undo);
+                self.place(types.Piece.new_comptime(opp, types.PieceType.Pawn), to.add(types.Direction.South.relative_dir(color)), .undo);
             },
             else => {
-                self.lift(to, false);
-                self.place(types.Piece.new_comptime(color, types.PieceType.Pawn), from, false);
+                self.lift(to, .undo);
+                self.place(types.Piece.new_comptime(color, types.PieceType.Pawn), from, .undo);
                 if (move.is_capture()) {
-                    self.place(undo.captured, to, false);
+                    self.place(undo.captured, to, .undo);
                 }
             },
         }
@@ -631,7 +645,8 @@ pub const Position = struct {
         self.game_ply -= 1;
     }
 
-    fn castle(self: *Position, comptime color: types.Color, side: castling.Side, comptime undo: bool) void {
+    fn castle(self: *Position, comptime color: types.Color, side: castling.Side, comptime change: Change) void {
+        const undo = change == .undo;
         const rule = self.castling.rule(color, side);
         const king_from = if (undo) rule.king_to else rule.king_from;
         const king_to = if (undo) rule.king_from else rule.king_to;
@@ -639,13 +654,13 @@ pub const Position = struct {
         const rook_to = if (undo) rule.rook_from else rule.rook_to;
 
         if (king_to == rook_from or rook_to == king_from) {
-            self.lift(rook_from, !undo);
-            if (king_from != king_to) self.relocate(king_from, king_to, !undo);
-            self.place(types.Piece.new_comptime(color, .Rook), rook_to, !undo);
+            self.lift(rook_from, change);
+            if (king_from != king_to) self.relocate(king_from, king_to, change);
+            self.place(types.Piece.new_comptime(color, .Rook), rook_to, change);
             return;
         }
-        if (king_from != king_to) self.relocate(king_from, king_to, !undo);
-        if (rook_from != rook_to) self.relocate(rook_from, rook_to, !undo);
+        if (king_from != king_to) self.relocate(king_from, king_to, change);
+        if (rook_from != rook_to) self.relocate(rook_from, rook_to, change);
     }
 
     inline fn generate_castling(self: *const Position, comptime color: types.Color, occupied: types.Bitboard, danger: types.Bitboard, list: *types.MoveList) void {
@@ -839,7 +854,7 @@ pub const Position = struct {
                     while (b1 != 0) {
                         sq = types.pop_lsb(&b1);
 
-                        if ((tables.sliding_attack(our_king, all_bb ^ types.SquareIndexBB[sq.index()] ^ types.shift_bitboard(types.SquareIndexBB[ep.index()], rel_south), types.MaskRank[our_king.rank().index()]) & their_ortho_sliders) == 0) {
+                        if ((tables.rank_attacks(our_king, all_bb ^ types.SquareIndexBB[sq.index()] ^ types.shift_bitboard(types.SquareIndexBB[ep.index()], rel_south)) & their_ortho_sliders) == 0) {
                             list.append(types.Move.new_from_to_flag(sq, ep, types.MoveFlags.EN_PASSANT));
                         }
                     }
@@ -1091,7 +1106,7 @@ pub const Position = struct {
                     while (b1 != 0) {
                         sq = types.pop_lsb(&b1);
 
-                        if ((tables.sliding_attack(our_king, all_bb ^ types.SquareIndexBB[sq.index()] ^ types.shift_bitboard(types.SquareIndexBB[ep.index()], rel_south), types.MaskRank[our_king.rank().index()]) & their_ortho_sliders) == 0) {
+                        if ((tables.rank_attacks(our_king, all_bb ^ types.SquareIndexBB[sq.index()] ^ types.shift_bitboard(types.SquareIndexBB[ep.index()], rel_south)) & their_ortho_sliders) == 0) {
                             list.append(types.Move.new_from_to_flag(sq, ep, types.MoveFlags.EN_PASSANT));
                         }
                     }
