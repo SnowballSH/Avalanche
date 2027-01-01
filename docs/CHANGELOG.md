@@ -1,3 +1,15 @@
+# v5.1.0
+
+## Changes since 5.0.0
+
+- Huoshi-E400 replaces Dianguang-5. It adds threat and pawn-pair features to a 512-wide network and uses an EvalScale of 996.
+- The engine updates only the affected relations after a move. Compact feature rows, prefetching and SIMD kernels reduce evaluation work.
+- The search considers quiet checks earlier, adapts quiet move histories faster and changes reductions, pruning and extensions. The transposition table groups four entries per cache line.
+- Time management responds to score drops and move stability. A single-threaded node search now stops at the requested node count.
+- Repetition detection checks that the side to move can play the repeating move.
+- Syzygy probing now uses a Zig port of Pyrrhic. Building Avalanche no longer requires the translate-c dependency.
+- Network tools support reordering neurons and checking compact feature rows. Multi-layer builds also support widths of 384 and 512.
+
 # v5.0.0
 
 - Match Results
