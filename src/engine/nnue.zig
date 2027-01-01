@@ -1,12 +1,12 @@
 const std = @import("std");
 const platform = @import("../platform.zig");
 const large_memory = platform.large_memory;
-const builtin = @import("builtin");
 pub const weights = @import("weights.zig");
 const arch = @import("nnue/arch.zig");
 const types = @import("../chess/types.zig");
 const position = @import("../chess/position.zig");
 const zobrist = @import("../chess/zobrist.zig");
+const relations = @import("nnue/relations.zig");
 const EvalCache = @import("nnue/eval_cache.zig").EvalCache;
 
 const HALF_BUCKET_LAYOUT: [32]usize = .{
@@ -258,6 +258,7 @@ const FrameState = struct {
     add_count: u8 = 0,
     sub_count: u8 = 0,
     rebuild: [2]bool = .{ false, false },
+    relation_source: if (arch.relations != 0) ?u8 else void = if (arch.relations != 0) null else {},
     computed: [2]bool = .{ false, false },
 
     const stale: FrameState = .{ .rebuild = .{ true, true } };
@@ -274,6 +275,16 @@ const FrameState = struct {
             self.sub_count += 1;
         }
     }
+
+    fn play(self: *const FrameState, board: *relations.Board) void {
+        for (self.subs[0..self.sub_count]) |feature| board.take(feature.piece, feature.square);
+        for (self.adds[0..self.add_count]) |feature| board.put(feature.piece, feature.square);
+    }
+
+    fn take_back(self: *const FrameState, board: *relations.Board) void {
+        for (self.adds[0..self.add_count]) |feature| board.take(feature.piece, feature.square);
+        for (self.subs[0..self.sub_count]) |feature| board.put(feature.piece, feature.square);
+    }
 };
 
 const FrameStack = struct {
@@ -286,6 +297,7 @@ const FrameStack = struct {
 pub const Storage = struct {
     stack: FrameStack,
     cache: EvalCache,
+    auxiliary: if (arch.relations != 0) relations.Cache(STACK_CAP) else void,
 };
 
 const MOVE_SHAPES = [_]struct { added: usize, removed: usize }{
@@ -303,9 +315,6 @@ comptime {
 pub const NNUE = struct {
     storage: ?*align(large_memory.ALIGNMENT) Storage = null,
     depth: u16 = 0,
-    recording: bool = false,
-    in_undo: bool = false,
-    piece_count: u8 = 0,
     finny: FinnyTable = if (weights.NUM_INPUT_BUCKETS > 1) undefined else {},
     finny_ready: bool = false,
 
@@ -359,11 +368,9 @@ pub const NNUE = struct {
         if (self.depth + 1 == STACK_CAP) self.rebase(pos);
         self.depth += 1;
         self.frame_state().* = .{};
-        self.recording = true;
     }
 
     pub inline fn commit(self: *NNUE, pos: *const position.Position, comptime mover: types.Color, king_moved: bool, gives_check: bool) void {
-        self.recording = false;
         if (comptime weights.NUM_INPUT_BUCKETS > 1) {
             if (king_moved) self.flag_king_bucket_change(pos, mover);
         }
@@ -402,28 +409,12 @@ pub const NNUE = struct {
         }
     }
 
-    inline fn change(self: *NNUE, comptime added: usize, comptime removed: usize, adds: [added]Feature, subs: [removed]Feature) void {
-        if (self.in_undo) return;
-        if (self.recording) self.frame_state().record(added, removed, adds, subs) else self.frame_state().* = .stale;
+    pub inline fn record(self: *NNUE, comptime added: usize, comptime removed: usize, adds: [added]Feature, subs: [removed]Feature) void {
+        self.frame_state().record(added, removed, adds, subs);
     }
 
-    pub inline fn toggle(self: *NNUE, comptime on: bool, piece: types.Piece, sq: types.Square) void {
-        if (on) {
-            self.piece_count += 1;
-        } else {
-            self.piece_count -= 1;
-        }
-        const feature: Feature = .{ .piece = piece, .square = sq };
-        if (on) self.change(1, 0, .{feature}, .{}) else self.change(0, 1, .{}, .{feature});
-    }
-
-    pub inline fn move(self: *NNUE, pc: types.Piece, from: types.Square, to: types.Square) void {
-        self.change(1, 1, .{.{ .piece = pc, .square = to }}, .{.{ .piece = pc, .square = from }});
-    }
-
-    pub inline fn capture(self: *NNUE, captured: types.Piece, pc: types.Piece, from: types.Square, to: types.Square) void {
-        self.piece_count -= 1;
-        self.change(1, 2, .{.{ .piece = pc, .square = to }}, .{ .{ .piece = pc, .square = from }, .{ .piece = captured, .square = to } });
+    pub inline fn mark_stale(self: *NNUE) void {
+        self.frame_state().* = .stale;
     }
 
     fn materialize(self: *NNUE, pos: *const position.Position) void {
@@ -485,8 +476,6 @@ pub const NNUE = struct {
 
     pub fn refresh_accumulator(self: *NNUE, pos: *const position.Position) void {
         self.follow_network();
-        self.recording = false;
-        self.piece_count = @intCast(types.popcount_usize(pos.all_all_pieces()));
         inline for (.{ types.Color.White, types.Color.Black }) |perspective| self.rebuild_perspective(pos, perspective);
         self.frame_state().* = .fresh;
     }
@@ -544,6 +533,30 @@ pub const NNUE = struct {
         refresh_rows(&entry.acc, self.current().perspective(perspective), adds[0..add_n], subs[0..sub_n]);
     }
 
+    /// Computes the relation sums of this position and of every position below it back to the nearest one that has them.
+    /// Check nodes and eval-cache hits leave such gaps. Without the sums in between, every later leaf would cross the gap again.
+    fn relate(self: *NNUE, pos: *const position.Position) void {
+        const storage = self.storage.?;
+        const states = &storage.stack.states;
+        const frames = &storage.auxiliary.frames;
+        var board: relations.Board = .of(pos);
+        var frame: usize = self.depth;
+        while (frame > 0 and states[frame - 1].relation_source == null) : (frame -= 1) states[frame].take_back(&board);
+        while (true) : (frame += 1) {
+            const source = if (frame > 0) states[frame - 1].relation_source else null;
+            const before = if (source) |index| &frames[index] else null;
+            if (!arch.threats and before != null and before.?.same_pawns(&board)) {
+                // A shared ancestor survives all descendants until they are popped.
+                states[frame].relation_source = source;
+            } else {
+                frames[frame].update(&board, before, &weights.MODEL.relations);
+                states[frame].relation_source = @intCast(frame);
+            }
+            if (frame == self.depth) return;
+            states[frame + 1].play(&board);
+        }
+    }
+
     pub inline fn evaluate(self: *NNUE, turn: types.Color, pos: *const position.Position) i32 {
         return if (turn == types.Color.White) self.evaluate_comptime(types.Color.White, pos) else self.evaluate_comptime(types.Color.Black, pos);
     }
@@ -559,13 +572,18 @@ pub const NNUE = struct {
 
     pub fn evaluate_uncached(self: *NNUE, comptime turn: types.Color, pos: *const position.Position) i32 {
         const acc = self.accumulator(pos);
-        if (comptime builtin.mode == .debug) {
-            std.debug.assert(self.piece_count == types.popcount_usize(pos.all_all_pieces()));
-        }
-        const bucket = arch.output_bucket(self.piece_count);
+        const bucket = arch.output_bucket(@intCast(types.popcount_usize(pos.all_all_pieces())));
 
         const own = if (turn == types.Color.White) &acc.white else &acc.black;
         const opp = if (turn == types.Color.White) &acc.black else &acc.white;
+        if (comptime arch.relations != 0) {
+            const storage = self.storage.?;
+            const frames = &storage.auxiliary.frames;
+            const slot = &self.frame_state().relation_source;
+            if (slot.* == null) self.relate(pos);
+            const sums = &frames[slot.*.?].sums;
+            return weights.head_multi.evaluate_with_relations(&weights.MODEL.head, &weights.prepared, own, opp, &sums[@backingInt(turn)], &sums[@backingInt(turn.invert())], bucket);
+        }
         return weights.evaluate(own, opp, bucket);
     }
 };

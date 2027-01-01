@@ -21,175 +21,191 @@ pub const SORT_COUNTER_MOVE: i32 = 600_000;
 pub const SORT_QUEEN_PROMOTION: i32 = 1_000_000;
 pub const SORT_KNIGHT_PROMOTION: i32 = 650_000;
 const CONT_HIST_WEIGHT_SCALE: i32 = 128;
+const CAPTURE_OR_PROMOTION: u16 = @backingInt(types.MoveFlags.CAPTURE) | @backingInt(types.MoveFlags.PR_KNIGHT);
 
 const CaptureHistoryEntry = std.meta.Child(@typeInfo(@TypeOf(search.Searcher.capture_history_entry)).@"fn".return_type.?);
 
-pub const ScoreKind = enum {
-    exact,
-    assumes_winning_exchange,
-    hash_move,
-};
-
-pub const ScoredMove = struct {
-    score: i32,
-    kind: ScoreKind = .exact,
-};
+/// The score of a quiet move that waits for `quiet_score`. Less than any other.
+pub const UNSCORED: i32 = -(1 << 23);
 
 const MAX_BLOCK_LEN = 16;
 const NATIVE_BLOCK_LEN = @min(std.simd.suggestVectorLength(i32) orelse 4, MAX_BLOCK_LEN);
-const SLOT_WORD_BITS = @bitSizeOf(usize);
+
+/// A score and the slot of its move in one integer. The greatest key is the first move with the greatest score.
+const Key = packed struct(i32) {
+    slots_behind: u8,
+    score: i24,
+
+    const LEAST: i32 = std.math.minInt(i32);
+
+    comptime {
+        std.debug.assert(types.MoveList.CAPACITY == 1 << 8);
+    }
+
+    inline fn of(score: i32, slot: usize) i32 {
+        return @bitCast(Key{ .slots_behind = ~@as(u8, @intCast(slot)), .score = @intCast(score) });
+    }
+
+    inline fn slot_of(key: i32) usize {
+        return ~@as(Key, @bitCast(key)).slots_behind;
+    }
+
+    inline fn score_of(key: i32) i32 {
+        return @as(Key, @bitCast(key)).score;
+    }
+};
+
+/// The keys past the last move of a list, up to the end of the last block read, are as low as those of unscored moves.
+const KEYS_CAPACITY = types.MoveList.CAPACITY + 2 * MAX_BLOCK_LEN;
+const UNSCORED_KEYS: [KEYS_CAPACITY]i32 = blk: {
+    var keys: [KEYS_CAPACITY]i32 = @splat(Key.LEAST);
+    for (keys[0..types.MoveList.CAPACITY], 0..) |*key, slot| key.* = Key.of(UNSCORED, slot);
+    break :blk keys;
+};
+
+pub const MOVE_BLOCK_LEN = @min(std.simd.suggestVectorLength(u16) orelse 8, 32);
+pub const MoveBlock = @Vector(MOVE_BLOCK_LEN, u16);
 
 comptime {
-    std.debug.assert(types.MoveList.CAPACITY % SLOT_WORD_BITS == 0);
+    std.debug.assert(types.MoveList.CAPACITY % MOVE_BLOCK_LEN == 0);
 }
 
+const MoveMask = @Int(.unsigned, MOVE_BLOCK_LEN);
+
+/// `Context` knows the hash move and tells the plain quiet moves of a block (`are_plain_quiets`), which it scores with
+/// `quiet_score`. It scores the others with `score`, a capture as if its exchange won, which `exchange_wins` tells.
 pub fn PickerOver(comptime Context: type, comptime block_len: usize) type {
     comptime std.debug.assert(block_len >= 1 and block_len <= MAX_BLOCK_LEN);
 
     return struct {
         const Self = @This();
-        const ScoreBlock = @Vector(block_len, i32);
-        const BlockMask = @Int(.unsigned, block_len);
+        const Block = @Vector(block_len, i32);
+        const Scored = enum { nothing, all_but_quiets, everything };
 
         context: Context,
         moves: []types.Move,
-        scores: [types.MoveList.CAPACITY + block_len - 1]i32,
-        pending_slots: [types.MoveList.CAPACITY / SLOT_WORD_BITS]usize,
-        pending_count: usize,
-        deferred_hash_slot: ?usize,
+        keys: [KEYS_CAPACITY]i32,
+        scored: Scored,
         picked: usize,
 
-        pub fn init(self: *Self, context: Context, list: *types.MoveList) void {
-            self.context = context;
+        /// `context` is filled in place before this, not passed and copied (docs/SEARCH.md, "Move picking").
+        pub fn init(self: *Self, list: *types.MoveList) void {
             self.moves = list.mutable_items();
-            self.pending_slots = @splat(0);
-            self.pending_count = 0;
-            self.deferred_hash_slot = null;
+            self.scored = .nothing;
             self.picked = 0;
-            for (self.moves, 0..) |move, slot| {
-                const scored: ScoredMove = self.context.score(move);
-                self.scores[slot] = scored.score;
-                switch (scored.kind) {
-                    .exact => {},
-                    .assumes_winning_exchange => {
-                        self.pending_slots[slot / SLOT_WORD_BITS] |= slot_bit(slot);
-                        self.pending_count += 1;
-                    },
-                    .hash_move => self.deferred_hash_slot = slot,
-                }
-            }
-            @memset(self.scores[self.moves.len..][0 .. block_len - 1], std.math.minInt(i32));
         }
 
         pub inline fn next(self: *Self) ?types.Move {
             const step = self.picked;
             if (step == self.moves.len) return null;
             self.picked = step + 1;
-            if (self.deferred_hash_slot) |hash_slot| {
-                if (step == 0) {
-                    return self.moves[hash_slot];
+            if (step == 0) {
+                if (self.slot_of_hash_move()) |slot| {
+                    self.keys[0] = Key.of(SORT_HASH, 0);
+                    const move = self.moves[slot];
+                    self.moves[slot] = self.moves[0];
+                    self.moves[0] = move;
+                    return move;
                 }
-                self.replay_hash_step(hash_slot);
             }
-            return self.select(step);
+            return self.pick_best(step);
         }
 
         pub inline fn index(self: *const Self) usize {
             return self.picked - 1;
         }
 
-        // Ask before playing the picked move: the answer may need the exchange evaluated on the board.
-        pub inline fn current_is_winning_capture(self: *Self) bool {
-            const slot = self.deferred_hash_slot orelse self.index();
-            if (self.exchange_is_pending(slot)) self.settle_exchange(slot);
-            return self.scores[slot] >= SORT_WINNING_CAPTURE_FLOOR;
+        pub inline fn current_is_winning_capture(self: *const Self) bool {
+            return Key.score_of(self.keys[self.index()]) >= SORT_WINNING_CAPTURE_FLOOR;
         }
 
-        // Ask before playing the picked move: the deferred scan of pick 0 may evaluate exchanges on the board.
-        pub inline fn unpicked(self: *Self) []const types.Move {
-            if (self.deferred_hash_slot) |hash_slot| {
-                if (self.picked != 0) self.replay_hash_step(hash_slot);
-            }
+        pub inline fn unpicked(self: *const Self) []const types.Move {
             return self.moves[self.picked..];
         }
 
-        inline fn slot_bit(slot: usize) usize {
-            return @as(usize, 1) << @truncate(slot);
+        inline fn slot_of_hash_move(self: *const Self) ?usize {
+            const hash_move = self.context.hash_move().to_u16();
+            if (hash_move == 0) return null;
+            return std.mem.findScalar(u16, @ptrCast(self.moves), hash_move);
         }
 
-        inline fn exchange_is_pending(self: *const Self, slot: usize) bool {
-            return self.pending_slots[slot / SLOT_WORD_BITS] & slot_bit(slot) != 0;
-        }
-
-        inline fn lanes_above(block: ScoreBlock, score: i32) BlockMask {
-            comptime std.debug.assert(builtin.cpu.arch.endian() == .little);
-            return @bitCast(block > @as(ScoreBlock, @splat(score)));
-        }
-
-        noinline fn settle_exchange(self: *Self, slot: usize) void {
-            self.pending_slots[slot / SLOT_WORD_BITS] &= ~slot_bit(slot);
-            self.pending_count -= 1;
-            if (!self.context.exchange_wins(self.moves[slot])) {
-                self.scores[slot] -= SORT_WINNING_CAPTURE - SORT_LOSING_CAPTURE;
+        fn pick_best(self: *Self, step: usize) types.Move {
+            var key = if (self.scored == .nothing) self.score_all_but_quiets(step) else self.greatest_key(step);
+            while (true) {
+                const slot = Key.slot_of(key);
+                const score = Key.score_of(key);
+                if (score < SORT_COUNTER_MOVE and self.scored == .all_but_quiets) {
+                    key = @max(key, self.score_quiets(step));
+                    continue;
+                }
+                const move = self.moves[slot];
+                if (score >= SORT_WINNING_CAPTURE_FLOOR and move.is_capture() and !self.context.exchange_wins(move)) {
+                    self.keys[slot] = Key.of(losing_score(score), slot);
+                    key = self.greatest_key(step);
+                    continue;
+                }
+                self.moves[slot] = self.moves[step];
+                self.keys[slot] = Key.of(Key.score_of(self.keys[step]), slot);
+                self.moves[step] = move;
+                self.keys[step] = key;
+                return move;
             }
         }
 
-        noinline fn replay_hash_step(self: *Self, hash_slot: usize) void {
-            const hash_move = self.moves[hash_slot];
-            self.deferred_hash_slot = null;
-            const replayed = self.select(0);
-            std.debug.assert(replayed.to_u16() == hash_move.to_u16());
-        }
-
-        inline fn select(self: *Self, step: usize) types.Move {
-            if (step + 1 == self.moves.len) return self.moves[step];
-
-            if (self.exchange_is_pending(step)) self.settle_exchange(step);
-            return if (self.pending_count == 0) self.select_among_exact(step) else self.select_settling(step);
-        }
-
-        inline fn select_among_exact(self: *Self, step: usize) types.Move {
-            const moves = self.moves;
-            var cur_move = moves[step].to_u16();
-            var cur_score = self.scores[step];
-            for (moves[step + 1 ..], self.scores[step + 1 .. moves.len]) |*move, *score| {
-                const swap_mask = -%@as(u16, @intFromBool(cur_score < score.*));
-                const exchanged = (cur_move ^ move.to_u16()) & swap_mask;
-                move.* = @bitCast(move.to_u16() ^ exchanged);
-                cur_move ^= exchanged;
-                const lower = @min(cur_score, score.*);
-                cur_score = @max(cur_score, score.*);
-                score.* = lower;
+        inline fn greatest_key(self: *const Self, first: usize) i32 {
+            var greatest: Block = self.keys[first..][0..block_len].*;
+            var start = first + block_len;
+            while (start < self.moves.len) : (start += block_len) {
+                greatest = @max(greatest, @as(Block, self.keys[start..][0..block_len].*));
             }
-            moves[step] = @bitCast(cur_move);
-            self.scores[step] = cur_score;
-            return @bitCast(cur_move);
+            return @reduce(.Max, greatest);
         }
 
-        inline fn select_settling(self: *Self, step: usize) types.Move {
-            const moves = self.moves;
-            var cur_move = moves[step];
-            var cur_score = self.scores[step];
-            var block_start = step + 1;
-            while (block_start < moves.len) : (block_start += block_len) {
-                const block: ScoreBlock = self.scores[block_start..][0..block_len].*;
-                var candidates = lanes_above(block, cur_score);
-                while (candidates != 0) {
-                    const slot = block_start + @ctz(candidates);
-                    candidates &= candidates - 1;
-                    if (self.exchange_is_pending(slot)) self.settle_exchange(slot);
-                    const slot_score = self.scores[slot];
-                    if (cur_score < slot_score) {
-                        self.scores[slot] = cur_score;
-                        cur_score = slot_score;
-                        std.mem.swap(types.Move, &moves[slot], &cur_move);
-                        candidates &= lanes_above(block, cur_score);
-                    }
+        inline fn losing_score(winning_score: i32) i32 {
+            return @min(winning_score - (SORT_WINNING_CAPTURE - SORT_LOSING_CAPTURE), SORT_WINNING_CAPTURE_FLOOR - 1);
+        }
+
+        /// Both scoring functions return the greatest key they write. To read it back at once would wait for the stores.
+        fn score_all_but_quiets(self: *Self, first: usize) i32 {
+            var unscored = first;
+            while (unscored < self.moves.len + block_len - 1) : (unscored += block_len) {
+                self.keys[unscored..][0..block_len].* = UNSCORED_KEYS[unscored..][0..block_len].*;
+            }
+            var greatest = Key.LEAST;
+            // The whole array of the list, so that the last block can be read past the last move.
+            const encoded: *const [types.MoveList.CAPACITY]u16 = @ptrCast(self.moves.ptr);
+            var quiets = self.moves.len - first;
+            var start: usize = 0;
+            while (start < self.moves.len) : (start += MOVE_BLOCK_LEN) {
+                const block: MoveBlock = encoded[start..][0..MOVE_BLOCK_LEN].*;
+                var special = ~@as(MoveMask, @bitCast(self.context.are_plain_quiets(block)));
+                special &= slots_below(self.moves.len, start) & ~slots_below(first, start);
+                quiets -= @popCount(special);
+                while (special != 0) : (special &= special - 1) {
+                    const slot = start + @ctz(special);
+                    const key = Key.of(self.context.score(self.moves[slot]), slot);
+                    self.keys[slot] = key;
+                    greatest = @max(greatest, key);
                 }
             }
-            moves[step] = cur_move;
-            self.scores[step] = cur_score;
-            return cur_move;
+            self.scored = if (quiets == 0) .everything else .all_but_quiets;
+            return greatest;
+        }
+
+        inline fn slots_below(end: usize, start: usize) MoveMask {
+            const count = end -| start;
+            return if (count >= MOVE_BLOCK_LEN) std.math.maxInt(MoveMask) else (@as(MoveMask, 1) << @intCast(count)) - 1;
+        }
+
+        fn score_quiets(self: *Self, first: usize) i32 {
+            self.scored = .everything;
+            var greatest = Key.LEAST;
+            for (self.moves[first..], self.keys[first..self.moves.len], first..) |move, *key, slot| {
+                if (Key.score_of(key.*) != UNSCORED) continue;
+                key.* = Key.of(self.context.quiet_score(move), slot);
+                greatest = @max(greatest, key.*);
+            }
+            return greatest;
         }
     };
 }
@@ -204,44 +220,61 @@ const SearchContext = struct {
 
     searcher: *search.Searcher,
     pos: *position.Position,
+    threatened: types.Bitboard,
     hashmove: types.Move,
     killers: [2]types.Move,
     counter_move: types.Move,
     history: *const search.QuietHistory,
     pawn_history: *const search.PieceToHistory,
+    check_squares: *const position.Position.CheckSquares,
+    exchange_margin: i32,
     continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable,
     continuation_weights: [search.CONTINUATION_PLIES_AGO.len]i32,
 
-    pub fn at(searcher: *search.Searcher, pos: *position.Position, hashmove: types.Move, without_continuation_history: bool) Self {
+    pub fn set(self: *Self, searcher: *search.Searcher, pos: *position.Position, hashmove: types.Move, check_squares: *const position.Position.CheckSquares, exchange_margin: i32, without_continuation_history: bool) void {
         const ply = searcher.ply;
-        var continuations: [search.CONTINUATION_PLIES_AGO.len]?*const ContinuationTable = @splat(null);
-        if (!without_continuation_history) {
-            for (search.CONTINUATION_PLIES_AGO, &continuations) |plies_ago, *table| {
-                if (ply < plies_ago + 1) continue;
-                const prev = searcher.move_history[ply - plies_ago - 1];
-                if (prev.to_u16() == 0) continue;
-                table.* = &searcher.move_histories.continuation[searcher.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to];
-            }
-        }
         const last = if (ply > 0) searcher.move_history[ply - 1] else types.Move.empty();
-        return .{
+        self.* = .{
             .searcher = searcher,
             .pos = pos,
             .hashmove = hashmove,
+            .threatened = pos.threatened,
             .killers = searcher.killer[ply],
             .counter_move = if (ply >= 1) searcher.counter_moves[@backingInt(pos.turn)][last.from][last.to] else types.Move.empty(),
             .history = &searcher.move_histories.main[@backingInt(pos.turn)],
             .pawn_history = searcher.pawn_history_of(pos),
-            .continuations = continuations,
+            .check_squares = check_squares,
+            .exchange_margin = exchange_margin,
+            .continuations = @splat(null),
             .continuation_weights = .{ parameters.ContHistWeight1, parameters.ContHistWeight2, parameters.ContHistWeight4 },
         };
+        if (without_continuation_history) return;
+        for (search.CONTINUATION_PLIES_AGO, &self.continuations) |plies_ago, *table| {
+            if (ply < plies_ago + 1) continue;
+            const prev = searcher.move_history[ply - plies_ago - 1];
+            if (prev.to_u16() == 0) continue;
+            table.* = &searcher.move_histories.continuation[searcher.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to];
+        }
     }
 
-    pub fn exchange_wins(self: *const Self, move: types.Move) bool {
-        return see.see_threshold(self.pos, move, -parameters.MovepickSEEMargin);
+    pub inline fn hash_move(self: *const Self) types.Move {
+        return self.hashmove;
     }
 
-    pub inline fn score(self: *const Self, move: types.Move) ScoredMove {
+    pub inline fn exchange_wins(self: *const Self, move: types.Move) bool {
+        return move.get_flags() == .EN_PASSANT or see.see_threshold(self.pos, move, -self.exchange_margin);
+    }
+
+    pub inline fn are_plain_quiets(self: *const Self, moves: MoveBlock) @Vector(MOVE_BLOCK_LEN, bool) {
+        const capture_or_promotion: MoveBlock = @splat(CAPTURE_OR_PROMOTION);
+        var is_special = moves & capture_or_promotion;
+        inline for (.{ self.killers[0], self.killers[1], self.counter_move }) |favourite| {
+            is_special |= @select(u16, moves == @as(MoveBlock, @splat(favourite.to_u16())), capture_or_promotion, @as(MoveBlock, @splat(0)));
+        }
+        return is_special == @as(MoveBlock, @splat(0));
+    }
+
+    pub inline fn score(self: *const Self, move: types.Move) i32 {
         const pos = self.pos;
         var bonus: i32 = 0;
         if (move.is_promotion()) {
@@ -251,47 +284,30 @@ const SearchContext = struct {
                 bonus = SORT_KNIGHT_PROMOTION;
             }
         }
-        if (self.hashmove.to_u16() == move.to_u16()) {
-            return .{ .score = bonus + SORT_HASH, .kind = .hash_move };
-        }
         if (move.is_capture()) {
-            const capture_history: i32 = self.searcher.capture_history_entry(pos, move).*;
-            if (pos.mailbox[move.to] == types.Piece.NO_PIECE) {
-                return .{ .score = bonus + SORT_WINNING_CAPTURE + MVV_LVA[0][0] * CAPTURE_VICTIM_SCALE + capture_history };
-            }
-            const victim_attacker = MVV_LVA[pos.mailbox[move.to].piece_type().index()][pos.mailbox[move.from].piece_type().index()];
-            return .{
-                .score = bonus + SORT_WINNING_CAPTURE + victim_attacker * CAPTURE_VICTIM_SCALE + capture_history,
-                .kind = .assumes_winning_exchange,
-            };
+            const victim = pos.mailbox[move.to];
+            const victim_attacker = if (victim == types.Piece.NO_PIECE) MVV_LVA[0][0] else MVV_LVA[victim.piece_type().index()][pos.mailbox[move.from].piece_type().index()];
+            return bonus + SORT_WINNING_CAPTURE + victim_attacker * CAPTURE_VICTIM_SCALE + self.searcher.capture_history_entry(pos, move).*;
         }
 
-        if (self.killers[0].to_u16() == move.to_u16()) {
-            return .{ .score = bonus + SORT_KILLER_1 };
-        }
-        if (self.killers[1].to_u16() == move.to_u16()) {
-            return .{ .score = bonus + SORT_KILLER_2 };
-        }
-        if (self.counter_move.to_u16() == move.to_u16()) {
-            return .{ .score = bonus + SORT_COUNTER_MOVE };
-        }
+        if (self.killers[0].to_u16() == move.to_u16()) return bonus + SORT_KILLER_1;
+        if (self.killers[1].to_u16() == move.to_u16()) return bonus + SORT_KILLER_2;
+        if (self.counter_move.to_u16() == move.to_u16()) return bonus + SORT_COUNTER_MOVE;
 
-        var quiet_score = bonus + SORT_QUIET + search.quiet_history_entry(self.history, pos.threatened, move).*;
-        const piece = pos.mailbox[move.from].pure_index();
-        quiet_score += self.pawn_history[piece][move.to];
-        for (self.continuations, self.continuation_weights) |continuation, weight| {
-            const table = continuation orelse continue;
-            quiet_score += @divTrunc(@as(i32, table[piece][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
-        }
-        return .{ .score = quiet_score };
+        return bonus + self.quiet_score(move);
     }
 
-    fn greatest_setting(comptime tunable_name: []const u8) i32 {
-        @setEvalBranchQuota(1 << 20);
-        for (parameters.TunableParams) |tunable| {
-            if (std.mem.eql(u8, tunable.name, tunable_name)) return tunable.max_value;
+    pub fn quiet_score(self: *const Self, move: types.Move) i32 {
+        const pos = self.pos;
+        var result = SORT_QUIET + search.quiet_history_entry(self.history, self.threatened, move).*;
+        const piece = pos.mailbox[move.from].pure_index();
+        result += self.pawn_history[piece][move.to];
+        for (self.continuations, self.continuation_weights) |continuation, weight| {
+            const table = continuation orelse continue;
+            result += @divTrunc(@as(i32, table[piece][move.to]) * weight, CONT_HIST_WEIGHT_SCALE);
         }
-        @compileError("no tunable named " ++ tunable_name);
+        if (search.attacks_king(self.check_squares, pos.mailbox[move.from], move) and see.see_threshold(pos, move, 0)) result += parameters.SafeCheckBonus;
+        return result;
     }
 
     comptime {
@@ -315,15 +331,18 @@ const SearchContext = struct {
             @compileError("a capture whose exchange loses can reach SORT_WINNING_CAPTURE_FLOOR without promoting to a queen");
         }
 
-        const greatest_history = greatest_setting("HistoryGravityMax");
+        const greatest_history = parameters.limits_of("HistoryGravityMax").greatest;
         var greatest_continuation: i32 = 0;
         for (CONTINUATION_WEIGHT_NAMES) |weight_name| {
-            greatest_continuation += @divTrunc(-std.math.minInt(ContinuationEntry) * greatest_setting(weight_name), CONT_HIST_WEIGHT_SCALE);
+            greatest_continuation += @divTrunc(-std.math.minInt(ContinuationEntry) * parameters.limits_of(weight_name).greatest, CONT_HIST_WEIGHT_SCALE);
         }
-        const greatest_quiet = SORT_QUIET + 2 * greatest_history + greatest_continuation;
+        const greatest_quiet = SORT_QUIET + 2 * greatest_history + greatest_continuation + parameters.limits_of("SafeCheckBonus").greatest;
         const greatest_before_bonus = @max(SORT_WINNING_CAPTURE + greatest_capture, SORT_KILLER_1, SORT_KILLER_2, SORT_COUNTER_MOVE, greatest_quiet);
-        if (least_bonus + SORT_HASH <= greatest_bonus + greatest_before_bonus) {
-            @compileError("a move can score as high as the hash move, which the picker returns first without comparing scores");
+        if (greatest_quiet >= SORT_COUNTER_MOVE) {
+            @compileError("a quiet move that is not scored yet can outscore a move the picker returns before it scores the quiet ones");
+        }
+        if (@max(SORT_HASH, greatest_bonus + greatest_before_bonus) > std.math.maxInt(@FieldType(Key, "score")) or -greatest_quiet <= UNSCORED) {
+            @compileError("a score does not fit into the key of a move, or can be as low as that of a move without one");
         }
     }
 };

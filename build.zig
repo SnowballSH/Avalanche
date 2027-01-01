@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const DEFAULT_NET = "nets/dianguang-5-reordered.nnue";
+const DEFAULT_NET = "nets/huoshi-e400.nnue";
 
 fn build_timestamp(b: *std.Build) []const u8 {
     const now: std.time.epoch.EpochSeconds = .{ .secs = @intCast(std.Io.Clock.real.now(b.graph.io).toSeconds()) };
@@ -39,6 +39,7 @@ const Native = struct {
             .optimize = native.optimize,
             .link_libc = true,
             .strip = native.strip,
+            .omit_frame_pointer = if (native.optimize == .fast) true else null,
         });
         native.configuration.add_to(module);
         return module;

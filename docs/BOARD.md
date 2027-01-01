@@ -16,8 +16,10 @@ enemy pieces attacking the king of the side to move, and the keys (`hash`, `pawn
   castling keys are collected into one value that is XORed into `hash` at the end.
 - `undo_move` copies the saved keys back instead of recomputing them, so it does no Zobrist
   lookup and no pawn/non-pawn selection. Its board edits are `place`, `lift` and `relocate` with
-  `keyed = false`; `play_move` makes the same edits keyed, except that it plays a plain capture
-  in one step (`move_piece`) where `undo_move` takes it back as a `relocate` and a `place`.
+  the `Change` `.undo`, which leaves the keys and the network alone. `play_move` makes the same
+  edits with `.play`, except that it plays a plain capture in one step (`play_capture`) where
+  `undo_move` takes it back as a `relocate` and a `place`. The third `Change`, `.edit`, is for
+  setting up a position: it updates the keys and marks the accumulators stale.
 - The quiet move and the plain capture are tested first; the other flags go through a switch.
   A jump table over all sixteen flags was mispredicted on undo.
 - An entry is 48 bytes and the stack `HISTORY_CAPACITY` (2176) entries, 102 KiB where the packed
@@ -35,13 +37,13 @@ enemy pieces attacking the king of the side to move, and the keys (`hash`, `pawn
 bitboards, repeated by `in_check`, both move generators, every exchange evaluation and the
 upcoming-repetition test.
 
-The occupancy has no slot for "no piece", so two edits have a precondition: `place` must be
-given a piece, and the square `relocate` moves from must hold one. Both are `std.debug.assert`s:
-Debug and ReleaseSafe builds stop there, and in ReleaseFast the condition is handed to the
-optimiser as a fact, so breaking it is undefined behaviour. No caller moves from an empty
-square; `move_piece` and `move_piece_quiet` are private to `Position`.
+The occupancy has no slot for "no piece", so every edit has a precondition: `place` must be given a
+piece, the square that `lift` empties or `relocate` moves from must hold one, and `play_capture`
+needs one on both squares. All are `std.debug.assert`s: Debug and ReleaseSafe builds stop there, and
+in ReleaseFast the condition is handed to the optimiser as a fact, so breaking it is undefined
+behaviour. No caller edits an empty square; the four are private to `Position`.
 `relocate` also expects the square it moves to to be empty, which nothing checks: a capture goes
-through `move_piece`, or lifts the captured piece first.
+through `play_capture`, or lifts the captured piece first.
 
 ## FEN
 
@@ -64,6 +66,24 @@ holds. A missing fullmove number, one of 0, or a field that is not a number, cou
 
 `write_fen` writes into a buffer of `FEN_CAPACITY` bytes, the length of the longest text it can
 produce, so it needs no allocator and cannot fail. docs/CHESS960.md describes the castling field.
+
+## Sliding attacks
+
+- `get_rook_attacks` and `get_bishop_attacks` have two implementations with the same results. x86-64
+  and the other targets look the attacks up with magic multipliers. AArch64 computes them at every
+  use (`COMPUTES_SLIDING_ATTACKS` in `tables.zig`), by the hyperbola quintessence: with `o` the
+  blockers on a line and `s` the slider, `o - s` flips the bits from the slider to the first blocker
+  above it, and the same subtraction on the reversed word does it for the side below. AArch64
+  reverses a word in one instruction (`rbit`), so a line is seven operations on registers.
+- The lookup tables are one row of 4096 entries a square for rooks and of 512 for bishops: 2.25 MiB
+  of address space on 4 KiB pages, 840 KiB of it in use. They compete with the move histories and the
+  network's rows for a second-level cache of 1 MiB. The lines of a square are 32 bytes, 2 KiB for all.
+- On a Neoverse N1 `bench` runs 3.9% more nodes per second (standard error 0.1, twelve runs of each
+  build in random order, a new process for each) and searches the same tree. Not measured on Apple
+  CPUs, where the lookups were 1.4% of `bench` on the M4 and the most to be gained is less.
+- x86-64 has no instruction that reverses the bits of a word, so it keeps the tables.
+- The lines leave out the slider's square, which saves two operations a line, and are stored in pairs
+  by square. Taking them from the masks by file, rank and diagonal gains 3.0 to 3.6% in place of 3.9%.
 
 ## King attackers
 

@@ -21,6 +21,7 @@ test {
     _ = @import("tests/frc.zig");
     _ = @import("tests/board.zig");
     _ = @import("tests/search_features.zig");
+    _ = @import("tests/hand_evaluation.zig");
     _ = @import("tests/correction_history.zig");
     _ = @import("engine/strength.zig");
     _ = @import("engine/uci/go.zig");
@@ -145,14 +146,8 @@ test "Move" {
     }
 }
 
-test "Bitboard operations" {
-    try expect(tables.reverse_bitboard(0x24180000000000) == 0x182400);
-    try expect(tables.reverse_bitboard(0x40040000200200) == 0x40040000200200);
-}
-
-test "Magic Bitboard Sliding Pieces" {
-    tables.init_rook_attacks();
-    tables.init_bishop_attacks();
+test "Sliding pieces" {
+    tables.init_all();
 
     try expect(tables.get_rook_attacks(types.Square.a1, 0x80124622004420) == 0x10101010101013e);
     try expect(tables.get_rook_attacks(types.Square.e4, 0x80124622004420) == 0x10102e101010);
@@ -543,8 +538,10 @@ test "fen: write_fen board round-trips" {
 }
 
 test "eval: nnue weights load and dimensions" {
-    weights.use_embedded();
-    try expect(weights.HIDDEN_SIZE == 1024);
+    support.init_tables();
+    const width = weights.HIDDEN_SIZE;
+    const l1_bytes = width * 128;
+    try expect(width == 1024 or width == 768 or width == 512 or width == 384);
     try expect(weights.OUTPUT_SIZE == 8);
     try expect(weights.INPUT_SIZE == 768 * weights.NUM_INPUT_BUCKETS);
     try weights.validate(std.mem.asBytes(weights.MODEL));
@@ -555,27 +552,29 @@ test "eval: nnue weights load and dimensions" {
         try expect(@sizeOf(single) == 1607744);
     } else {
         try expect(weights.NUM_INPUT_BUCKETS == 16);
-        try expect(@sizeOf(single) == 25200704);
-        try expect(@sizeOf(multi) == 25334400);
+        try expect(@sizeOf(single) == width * (2 * 12289 + 32) + 64);
+        try expect(@sizeOf(multi) == 35_456 + width * (2 * 12289 + 128 + weights.arch.relation_count));
     }
     try expect(@offsetOf(single, "layer_1") == 0);
     try expect(@offsetOf(single, "layer_1_bias") == weights.INPUT_SIZE * weights.HIDDEN_SIZE * 2);
-    try expect(@offsetOf(single, "head") == @offsetOf(single, "layer_1_bias") + 2048);
-    try expect(@offsetOf(weights.head_single.Weights, "layer_2_bias") == 32768);
+    try expect(@offsetOf(single, "head") == @offsetOf(single, "layer_1_bias") + 2 * width);
+    try expect(@offsetOf(weights.head_single.Weights, "layer_2_bias") == 32 * width);
     try expect(@offsetOf(multi, "layer_1") == 64);
-    try expect(@offsetOf(multi, "head") == 64 + weights.INPUT_SIZE * weights.HIDDEN_SIZE * 2 + 2048);
+    try expect(@offsetOf(multi, "head") == 64 + weights.INPUT_SIZE * weights.HIDDEN_SIZE * 2 + 2 * width);
     const head = weights.head_multi.Weights;
     try expect(@offsetOf(head, "l1_weights") == 0);
-    try expect(@offsetOf(head, "l1_bias") == 131072);
-    try expect(@offsetOf(head, "l2_weights") == 131584);
-    try expect(@offsetOf(head, "l2_bias") == 164352);
-    try expect(@offsetOf(head, "l3_weights") == 165376);
-    try expect(@offsetOf(head, "l3_bias") == 166400);
-    try expect(@sizeOf(head) == 166464);
+    try expect(@offsetOf(head, "l1_bias") == l1_bytes + 0);
+    try expect(@offsetOf(head, "l2_weights") == l1_bytes + 512);
+    try expect(@offsetOf(head, "l2_bias") == l1_bytes + 33280);
+    try expect(@offsetOf(head, "l3_weights") == l1_bytes + 34304);
+    try expect(@offsetOf(head, "l3_bias") == l1_bytes + 35328);
+    try expect(@sizeOf(head) == l1_bytes + 35392);
 }
 
 fn evaluate_nnue_scalar(pos: *position.Position, comptime turn: types.Color) i32 {
-    const accumulator = pos.evaluator.nnue_evaluator.accumulator(pos);
+    var full = pos.evaluator.nnue_evaluator.accumulator(pos).*;
+    if (weights.arch.relations != 0) @import("engine/nnue/relations.zig").reference(pos, &weights.MODEL.relations, &full.white, &full.black);
+    const accumulator = &full;
     const bucket = weights.arch.output_bucket(@popCount(pos.all_all_pieces()));
     const own = if (turn == types.Color.White) &accumulator.white else &accumulator.black;
     const opp = if (turn == types.Color.White) &accumulator.black else &accumulator.white;
@@ -652,7 +651,7 @@ test "eval: nnue incremental equals fresh refresh (startpos)" {
 
     const after_set_fen = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
 
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const after_full_refresh = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     try expect(after_set_fen == after_full_refresh);
 }
@@ -676,7 +675,7 @@ test "eval: nnue incremental equals fresh refresh after moves" {
     const incremental_w = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     const incremental_b = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
 
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const fresh_w = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.White, pos);
     const fresh_b = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
 
@@ -812,7 +811,7 @@ test "eval: nnue incremental equals fresh after a capture" {
     pos.play_move(types.Color.White, m3);
 
     const incremental = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
-    pos.evaluator.full_refresh(pos);
+    pos.refresh_evaluation();
     const fresh = pos.evaluator.nnue_evaluator.evaluate_uncached(types.Color.Black, pos);
     try expect(incremental == fresh);
 }

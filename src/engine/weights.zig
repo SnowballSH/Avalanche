@@ -20,7 +20,7 @@ pub const Head = enum { single, multi };
 
 pub const MAGIC = "AVALNNUE";
 pub const HEADER_SIZE = 64;
-pub const FORMAT_VERSION = 2;
+pub const FORMAT_VERSION = if (arch.relations == 0) 2 else 3;
 
 const HeaderField = enum {
     format_version,
@@ -66,7 +66,7 @@ pub fn multi_header(shift: head_multi.L1Shift) [HEADER_SIZE]u8 {
         .weight_bits = head_multi.WEIGHT_BITS,
         .scale = arch.SCALE,
         .l1_shift = shift,
-        .reserved = 0,
+        .reserved = arch.relations,
     });
     var header: [HEADER_SIZE]u8 = undefined;
     @memcpy(header[0..MAGIC.len], MAGIC);
@@ -107,6 +107,7 @@ pub fn Network(comptime kind: Head) type {
             layer_1: [INPUT_SIZE * HIDDEN_SIZE]i16 align(64),
             layer_1_bias: [HIDDEN_SIZE]i16 align(64),
             head: head_multi.Weights align(64),
+            relations: [arch.relation_count][HIDDEN_SIZE]i8 align(64),
         },
     };
 }
@@ -168,6 +169,7 @@ fn prepare_compact_rows() void {
 }
 
 fn prepare() void {
+    if (arch.threats) @import("nnue/relations.zig").init();
     generation +%= 1;
     prepare_compact_rows();
     if (HEAD == .multi) prepared = .init(&MODEL.head, l1_shift(&MODEL.header));

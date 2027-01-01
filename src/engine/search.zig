@@ -263,12 +263,27 @@ pub inline fn is_prunable_quiet(move: types.Move, killers: [2]types.Move) bool {
         move.to_u16() != killers[0].to_u16() and move.to_u16() != killers[1].to_u16();
 }
 
-pub fn only_prunable_quiets(moves: []const types.Move, killers: [2]types.Move) bool {
-    for (moves) |move| {
-        if (!is_prunable_quiet(move, killers)) return false;
-    }
-    return true;
+pub inline fn attacks_king(check_squares: *const position.Position.CheckSquares, piece: types.Piece, move: types.Move) bool {
+    return (check_squares[piece.piece_type().index()] >> move.to) & 1 != 0;
 }
+
+/// Which moves a node leaves out once its pruning has given up on late quiet moves.
+pub const LateQuiets = struct {
+    killers: [2]types.Move,
+    check_squares: *const position.Position.CheckSquares,
+    mailbox: *const [types.N_SQUARES]types.Piece,
+
+    pub inline fn skips(self: LateQuiets, move: types.Move) bool {
+        return is_prunable_quiet(move, self.killers) and !attacks_king(self.check_squares, self.mailbox[move.from], move);
+    }
+
+    pub fn skips_all(self: LateQuiets, moves: []const types.Move) bool {
+        for (moves) |move| {
+            if (!self.skips(move)) return false;
+        }
+        return true;
+    }
+};
 
 pub fn only_captures(moves: []const types.Move) bool {
     for (moves) |move| {
@@ -404,8 +419,26 @@ pub inline fn quiet_history_entry(history: anytype, threatened: types.Bitboard, 
     return &history[from_threatened][move.from][to_threatened][move.to];
 }
 
+inline fn percent_of(value: i32, percentage: i32) i32 {
+    return @divTrunc(value * percentage, 100);
+}
+
+/// Moves an entry towards `HistoryGravityMax` or its negative. It stays between them as long as no bonus exceeds that limit.
 inline fn add_with_gravity(entry: *i16, bonus: i32) void {
     entry.* += @intCast(bonus - @divTrunc(@as(i32, entry.*) * @as(i32, @intCast(@abs(bonus))), parameters.HistoryGravityMax));
+}
+
+comptime {
+    const greatest_percent = @max(
+        100,
+        parameters.limits_of("MainHistoryPercent").greatest,
+        parameters.limits_of("PawnHistoryPercent").greatest,
+        parameters.limits_of("UnansweredMainPercent").greatest,
+        parameters.limits_of("UnansweredPawnPercent").greatest,
+    );
+    const greatest_quiet_bonus = percent_of(percent_of(parameters.limits_of("QuietBonusMax").greatest, @max(100, parameters.limits_of("QuietMalusPercent").greatest)), greatest_percent);
+    const greatest_bonus = @max(greatest_quiet_bonus, parameters.limits_of("CaptureBonusMax").greatest, parameters.limits_of("EvalSwingMax").greatest);
+    if (greatest_bonus > parameters.limits_of("HistoryGravityMax").least) @compileError("a history bonus can exceed the limit of the histories, which would make them oscillate");
 }
 
 pub const Searcher = struct {
@@ -424,7 +457,6 @@ pub const Searcher = struct {
 
     ply: u32 = 0,
     seldepth: u32 = 0,
-    root_history_len: usize = 0,
 
     exclude_move: [MAX_PLY]types.Move = undefined,
     nmp_min_ply: u32 = 0,
@@ -433,6 +465,8 @@ pub const Searcher = struct {
     eval_history: [MAX_PLY]i32 = undefined,
     /// `Position.threatened` at the node of each ply.
     threatened_history: [MAX_PLY]types.Bitboard = undefined,
+    /// The slot of the pawn history of each node on the way to this one.
+    pawn_slot_history: [MAX_PLY]u16 = undefined,
     /// Plies by which the search of the node at each ply was reduced, 0 if it is a full search.
     reduction_history: [MAX_PLY + 1]i32 = @splat(0),
     /// Beta cutoffs at each ply since the node two plies above began its moves.
@@ -556,8 +590,12 @@ pub const Searcher = struct {
         return self.move_histories.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
     }
 
+    inline fn pawn_slot(pos: *const position.Position) u16 {
+        return @intCast(pos.pawn_hash % PAWN_HISTORY_SIZE);
+    }
+
     pub inline fn pawn_history_of(self: *Searcher, pos: *const position.Position) *PieceToHistory {
-        return &self.move_histories.by_pawns[@as(usize, @intCast(pos.pawn_hash % PAWN_HISTORY_SIZE))];
+        return &self.move_histories.by_pawns[pawn_slot(pos)];
     }
 
     inline fn quiet_history(self: *Searcher, color: types.Color, threatened: types.Bitboard, move: types.Move) *i16 {
@@ -577,17 +615,44 @@ pub const Searcher = struct {
         add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), bonus);
     }
 
-    /// The opponent's quiet move has no answer that reaches alpha.
+    fn capture_bonus(lesson_depth: i32) i32 {
+        return std.math.clamp(lesson_depth * parameters.CaptureBonusMultiplier - parameters.CaptureBonusOffset, 0, parameters.CaptureBonusMax);
+    }
+
+    fn quiet_bonus(lesson_depth: i32) i32 {
+        return std.math.clamp(lesson_depth * parameters.QuietBonusMultiplier - parameters.QuietBonusOffset, 0, parameters.QuietBonusMax);
+    }
+
+    /// A quiet move refuted this node: it gains in every quiet history, and those tried before it lose.
+    pub fn credit_quiets(self: *Searcher, pos: *const position.Position, color: types.Color, threatened: types.Bitboard, tried: []const types.Move, best_move: types.Move, bonus: i32, with_continuation: bool) void {
+        const pawn_history = self.pawn_history_of(pos);
+        const malus = percent_of(-bonus, parameters.QuietMalusPercent);
+        for (tried) |move| {
+            const credit = if (move.to_u16() == best_move.to_u16()) bonus else malus;
+            const piece = pos.mailbox[move.from].pure_index();
+            add_with_gravity(self.quiet_history(color, threatened, move), percent_of(credit, parameters.MainHistoryPercent));
+            add_with_gravity(&pawn_history[piece][move.to], percent_of(credit, parameters.PawnHistoryPercent));
+            if (with_continuation) self.credit_continuations(self.ply, piece, move, credit);
+        }
+    }
+
+    /// The opponent's quiet move has no answer that reaches alpha. The bonus is what this node's own best move would have had.
     pub fn credit_unanswered_move(self: *Searcher, mover: types.Color, bonus: i32) void {
         const move_ply = self.ply - 1;
         const move = self.move_history[move_ply];
         if (move.to_u16() == 0 or move.is_capture() or move.is_promotion()) return;
 
-        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), bonus);
         const piece = self.moved_piece_history[move_ply].pure_index();
+        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), percent_of(bonus, parameters.UnansweredMainPercent));
+        add_with_gravity(&self.move_histories.by_pawns[self.pawn_slot_history[move_ply]][piece][move.to], percent_of(bonus, parameters.UnansweredPawnPercent));
+        self.credit_continuations(move_ply, piece, move, bonus);
+    }
+
+    /// Credits a quiet move made or tried at `ply` in the continuation histories of the moves before it.
+    fn credit_continuations(self: *Searcher, ply: u32, piece: usize, move: types.Move, bonus: i32) void {
         for (CONTINUATION_PLIES_AGO) |plies_ago| {
-            if (move_ply < plies_ago + 1) break;
-            const earlier_ply = move_ply - plies_ago - 1;
+            if (ply < plies_ago + 1) break;
+            const earlier_ply = ply - plies_ago - 1;
             const earlier = self.move_history[earlier_ply];
             if (earlier.to_u16() == 0) continue;
             add_with_gravity(&self.move_histories.continuation[self.moved_piece_history[earlier_ply].pure_index()][earlier.to][piece][move.to], bonus);
@@ -683,6 +748,9 @@ pub const Searcher = struct {
     }
 
     inline fn must_unwind(self: *Searcher) bool {
+        if (self.max_nodes) |limit| {
+            if (self.shared.nodes >= limit) return true;
+        }
         if (self.shared.nodes % STOP_CHECK_INTERVAL != 0) return false;
         if (self.shared.nodes % LIMIT_CHECK_INTERVAL != 0) return @atomicLoad(bool, &self.shared.stop, .monotonic);
         return self.stop_requested() or self.hard_limit_reached();
@@ -774,7 +842,6 @@ pub const Searcher = struct {
         self.info_out = out;
         defer self.info_out = null;
         @atomicStore(bool, &self.shared.is_searching, true, .release);
-        self.root_history_len = self.hash_history.items.len;
         pos.evaluator.nnue_evaluator.reset_depth(pos);
         self.time_stop = false;
         self.reset_heuristics(false);
@@ -1320,7 +1387,6 @@ pub const Searcher = struct {
         self.root_evaluation_pending = true;
         self.hash_history.clear();
         self.hash_history.append_slice(main.hash_history.items) catch unreachable;
-        self.root_history_len = main.root_history_len;
         self.ttable = main.ttable;
         self.root_move_count = main.root_move_count;
         self.root_restricted = main.root_restricted;
@@ -1395,7 +1461,7 @@ pub const Searcher = struct {
         }
 
         if (depth == 0) {
-            return self.quiescence_search(pos, color, mode, alpha, beta);
+            return self.quiesce(pos, color, mode, alpha, beta, in_check);
         }
 
         if (!is_root) {
@@ -1409,11 +1475,10 @@ pub const Searcher = struct {
 
         self.record_node();
 
-        const repetition_ply = self.hash_history.items.len -| self.root_history_len;
         const upcoming_draw = self.contempt_score();
         var alpha_to_beat = initial_alpha;
         if (!is_root and alpha < upcoming_draw and
-            cuckoo.has_upcoming_repetition(pos, self.hash_history.items, @as(u32, @intCast(repetition_ply))))
+            cuckoo.has_upcoming_repetition(pos, self.hash_history.items))
         {
             alpha = upcoming_draw;
             alpha_to_beat = alpha;
@@ -1584,7 +1649,11 @@ pub const Searcher = struct {
             }
 
             if (depth <= parameters.RazoringDepth and eval - parameters.RazoringBase + parameters.RazoringMargin * @as(i32, @intCast(depth)) < alpha) {
-                return self.quiescence_search(pos, color, mode, alpha, beta);
+                if (self.must_unwind()) {
+                    self.time_stop = true;
+                    return 0;
+                }
+                return self.quiesce(pos, color, mode, alpha, beta, false);
             }
 
             if (!is_null_or_singular and depth >= parameters.ProbCutDepth and
@@ -1657,6 +1726,7 @@ pub const Searcher = struct {
         pos.generate_legal_moves(color, &movelist);
         const threatened = pos.threatened;
         self.threatened_history[self.ply] = threatened;
+        self.pawn_slot_history[self.ply] = pawn_slot(pos);
         if (is_root and (self.root_restricted or self.root_excluded_count > 0)) {
             self.filter_root_moves(&movelist);
         }
@@ -1679,7 +1749,9 @@ pub const Searcher = struct {
         }
 
         var picker: movepick.MovePicker = undefined;
-        picker.init(.at(self, pos, hashmove, is_null_or_singular), &movelist);
+        const check_squares = pos.check_squares(color);
+        picker.context.set(self, pos, hashmove, &check_squares, parameters.MovepickSEEMargin, is_null_or_singular);
+        picker.init(&movelist);
 
         var best_move = types.Move.empty();
         best_score = -hce.MateScore + @as(i32, @intCast(self.ply));
@@ -1705,9 +1777,10 @@ pub const Searcher = struct {
 
             const is_important = is_killer or move.is_promotion();
             const prunable_quiet = is_prunable_quiet(move, killers);
+            const late_quiets: LateQuiets = .{ .killers = killers, .check_squares = &check_squares, .mailbox = &pos.mailbox };
 
-            if (skip_quiet and prunable_quiet) {
-                if (only_prunable_quiets(picker.unpicked(), killers)) {
+            if (skip_quiet and late_quiets.skips(move)) {
+                if (late_quiets.skips_all(picker.unpicked())) {
                     break;
                 }
                 continue;
@@ -1926,13 +1999,13 @@ pub const Searcher = struct {
             }
         }
 
-        const adj: i32 = @max(@as(i32, 0), @min(parameters.HistoryBonusMax, @as(i32, @intCast(if (static_eval <= alpha) depth + 1 else depth)) * parameters.HistoryBonusMultiplier - parameters.HistoryBonusOffset));
+        // A result that the static evaluation did not foresee teaches as much as one a ply deeper.
+        const lesson_depth: i32 = @intCast(if (static_eval <= alpha) depth + 1 else depth);
 
         if (alpha >= beta) {
+            const bonus = capture_bonus(lesson_depth);
             for (capture_moves.items()) |m| {
-                const slot = self.capture_history_entry(pos, m);
-                const bonus = if (m.to_u16() == best_move.to_u16()) adj else -adj;
-                slot.* += @intCast(bonus - @divTrunc(@as(i32, slot.*) * adj, parameters.HistoryGravityMax));
+                add_with_gravity(self.capture_history_entry(pos, m), if (m.to_u16() == best_move.to_u16()) bonus else -bonus);
             }
         }
 
@@ -1948,30 +2021,7 @@ pub const Searcher = struct {
                 self.counter_moves[@backingInt(color)][last.from][last.to] = best_move;
             }
 
-            const b = best_move.to_u16();
-            const max_history: i32 = parameters.HistoryGravityMax;
-            const pawn_history = self.pawn_history_of(pos);
-            for (quiet_moves.items()) |m| {
-                const is_best = m.to_u16() == b;
-                add_with_gravity(&pawn_history[pos.mailbox[m.from].pure_index()][m.to], if (is_best) adj else -adj);
-                const history = self.quiet_history(color, threatened, m);
-                const hist = @as(i32, history.*) * adj;
-                history.* += @intCast((if (is_best) adj else -adj) - @divTrunc(hist, max_history));
-
-                if (!is_null_or_singular and self.ply >= 1) {
-                    for (CONTINUATION_PLIES_AGO) |plies_ago| {
-                        if (self.ply >= plies_ago + 1) {
-                            const prev = self.move_history[self.ply - plies_ago - 1];
-                            if (prev.to_u16() == 0) continue;
-
-                            const slot = &self.move_histories.continuation[self.moved_piece_history[self.ply - plies_ago - 1].pure_index()][prev.to][pos.mailbox[m.from].pure_index()][m.to];
-                            const cont_hist = @as(i32, slot.*) * adj;
-                            const bonus = if (is_best) adj else -adj;
-                            slot.* += @intCast(bonus - @divTrunc(cont_hist, max_history));
-                        }
-                    }
-                }
-            }
+            self.credit_quiets(pos, color, threatened, quiet_moves.items(), best_move, quiet_bonus(lesson_depth), !is_null_or_singular);
         }
 
         // The repetition is there also if the move that repeats was pruned.
@@ -1982,7 +2032,7 @@ pub const Searcher = struct {
         best_score = std.math.clamp(best_score, tb_min, tb_max);
 
         if (best_score <= initial_alpha and self.ply >= 1 and self.exclude_move[self.ply].to_u16() == 0) {
-            self.credit_unanswered_move(opp_color, @divTrunc(adj, 2));
+            self.credit_unanswered_move(opp_color, quiet_bonus(lesson_depth));
         }
 
         if (self.exclude_move[self.ply].to_u16() == 0 and !(is_root and self.root_excluded_count > 0)) {
@@ -2034,10 +2084,7 @@ pub const Searcher = struct {
         return best_score;
     }
 
-    pub fn quiescence_search(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, initial_alpha: i32, beta: i32) i32 {
-        var alpha = initial_alpha;
-        const opp_color = if (color == types.Color.White) types.Color.Black else types.Color.White;
-
+    pub inline fn quiescence_search(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, alpha: i32, beta: i32) i32 {
         if (self.must_unwind()) {
             self.time_stop = true;
             return 0;
@@ -2056,6 +2103,15 @@ pub const Searcher = struct {
         if (self.draw_score(pos, color, in_check, true)) |draw| {
             return draw;
         }
+
+        return self.quiesce(pos, color, mode, alpha, beta, in_check);
+    }
+
+    /// The quiescence search of a node that is not drawn and not at the last ply. `negamax` has already tested that
+    /// when it gets here with no depth left. It counts the node, so the limits must have been tested since the last count.
+    fn quiesce(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, initial_alpha: i32, beta: i32, in_check: bool) i32 {
+        var alpha = initial_alpha;
+        const opp_color = if (color == types.Color.White) types.Color.Black else types.Color.White;
 
         self.record_node();
 
@@ -2121,7 +2177,10 @@ pub const Searcher = struct {
         }
 
         var picker: movepick.MovePicker = undefined;
-        picker.init(.at(self, pos, hashmove, false), &movelist);
+        const check_squares: position.Position.CheckSquares = if (in_check) pos.check_squares(color) else @splat(0);
+        const exchange_margin = if (in_check) parameters.MovepickSEEMargin else @min(parameters.MovepickSEEMargin, parameters.QSSEEMargin);
+        picker.context.set(self, pos, hashmove, &check_squares, exchange_margin, false);
+        picker.init(&movelist);
 
         while (picker.next()) |move| {
             const is_capture = move.is_capture();
@@ -2133,7 +2192,8 @@ pub const Searcher = struct {
                     }
                     continue;
                 }
-                if (!see.see_threshold(pos, move, -parameters.QSSEEMargin)) {
+                // The picker does not evaluate the exchange of these two.
+                if ((move.to_u16() == hashmove.to_u16() or move.get_flags() == .EN_PASSANT) and !see.see_threshold(pos, move, -parameters.QSSEEMargin)) {
                     continue;
                 }
             }

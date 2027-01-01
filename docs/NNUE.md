@@ -6,12 +6,40 @@ time.
 | Head | Network | Selected by |
 |---|---|---|
 | single | `(768x16hm -> 1024)x2 -> SCReLU -> 1x8` | `-Dhead=single`, `TRAIN_ARCH=single` |
-| multi (default build) | `(768x16hm -> 1024)x2 -> pairwise CReLU -> L1(1024 -> 16) -> [CReLU, CReLU²] -> L2(32 -> 32) CReLU -> L3(32 -> 1)`, L1 to L3 x8 | `-Dhead=multi`, `TRAIN_ARCH=multi` |
+| multi (default build) | `(768x16hm + threats + pawn pairs -> 512)x2 -> pairwise CReLU -> L1(512 -> 16) -> [CReLU, CReLU²] -> L2(32 -> 32) CReLU -> L3(32 -> 1)`, L1 to L3 x8 | `-Dhead=multi`, `TRAIN_ARCH=multi` |
 
 `-Dhead` defaults to `auto`: the head of the `-Dnet` file, recognised by its header. So
 `zig build -Dnet=multi.nnue` and `make EVALFILE=multi.nnue` build a multi-layer engine with no other
-flag, and the default build (`nets/dianguang-5-reordered.nnue`) is multi-layer. An explicit `-Dhead` that
+flag, and the default build (`nets/huoshi-e400.nnue`) is multi-layer. An explicit `-Dhead` that
 contradicts the file is a compile error.
+
+Huoshi-E400 is the reordered network from [OpenBench #89](https://openbench.snowballsh.com/test/89/)
+(`F4D19331`). Its v3 header stores width 512 at byte 20 and relation mask 3 at byte 60.
+After the aligned multi-layer head come 59,808 threat rows and 4,560 pawn-pair rows,
+each with 512 signed bytes. Each perspective adds its relation sum before pairwise
+activation. A change of king half rebuilds the relation sums. Otherwise the engine
+updates only affected attacks, defenses and pawn pairs from the parent.
+
+A position that was in check, or whose evaluation came from the evaluation cache, has no
+sums yet. The first evaluation below it computes them (`NNUE.relate`), and every later leaf
+starts from there. When each leaf started at the nearest evaluated ancestor instead, a fifth
+of the updates crossed seven or more plies, and the bench needed 62.2 million row additions
+and subtractions instead of 34.6 million.
+
+The number of a threat row is the sum of three small table entries (`relations.zig`). A table
+over attacker, square, victim and square would be 2 MB and mostly outside the caches.
+
+An update adds or subtracts about 7.6 rows of 12 cache lines for each side. They are fetched
+into the second-level cache as soon as a row is known. Fetching them into the first level is 3.6% slower
+on a Neoverse N1, probably because that cache can wait for fewer lines at once.
+
+The width of the summing loop (`BLOCK`) has to stay a power of two. With 192 lanes LLVM takes the
+vectors apart and the whole engine is 79% slower on the N1; with 384 lanes for Zen 4 the loop grows from 360
+to 8,885 lines of assembly.
+
+The 1024-wide multi-layer examples and v2 offsets below describe Dianguang-5.
+Build it with `zig build -Dnet=nets/dianguang-5-reordered.nnue`. Switching between
+these architectures requires a rebuild because the embedded header fixes the layout.
 
 `setoption name EvalFile` loads a network of the build's architecture and refuses anything else,
 keeping the current network. A multi-layer build answers `WrongArchitecture` to a file with the
@@ -127,8 +155,8 @@ exchange evaluation: another -1.5% (se 0.25), although some fetches are for move
 pruned. The same step in `quiescence_search`, and fetching for the hash move before the moves are
 generated, showed nothing (-0.5% and -0.3%, se 0.5) and were left out.
 
-**Lazy updates.** `push` (first thing in `play_move`) opens a frame, `toggle`, `move` and `capture`
-record the piece changes in it, and `commit` closes it; for a king move it compares the bucket and
+**Lazy updates.** `push` (first thing in `play_move`) opens a frame, `record` notes the piece changes
+in it, and `commit` closes it; for a king move it compares the bucket and
 mirror side of the king's old and new square and marks that perspective for a rebuild if they
 differ. `commit` then looks the new position up in the evaluation cache. If its evaluation is
 there, the frame is left as a record: nothing is computed, and nothing will be unless a
@@ -697,8 +725,8 @@ Dianguang-5 from 83.3 to 68.6 non-zero blocks; fitted on 14,097 of them, 83.0 to
 On a Neoverse N1 the time per node falls by 1.9% (`bench` searches the same tree). Every net gains
 from it once, after training.
 
-`nets/dianguang-5-reordered.nnue` is Dianguang-5 in that order, fitted on all of those positions, and
-the default network. It replaced `nets/dianguang-5.nnue`, the order the trainer wrote, which is in the
+`nets/dianguang-5-reordered.nnue` is Dianguang-5 in that order, fitted on all of those positions.
+It replaced `nets/dianguang-5.nnue`, the order the trainer wrote, which is in the
 history up to commit 7d1f0a5.
 
 ### Accumulator kernels

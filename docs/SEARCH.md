@@ -36,6 +36,17 @@
   would be wrong at the other parity, and an exact 0, which a probe would
   turn into a draw.
 
+## A repetition on offer
+
+- When the side to move can go back to an earlier position with one move, the node is worth at
+  least a draw: alpha is raised to the draw score before any move is searched
+  (`cuckoo.has_upcoming_repetition`, a table of the keys of all single moves of a piece).
+- The key that separates the two positions must be a move of the side to move. That is so exactly
+  when the opponent's moves since then cancel out, which is an exclusive-or of the keys in the
+  history and needs no table. Inside the search tree this was not tested: with the king out and back
+  and the enemy rook moved on in three steps, the missing move was the rook's, and a side that
+  was losing was credited with a draw. In `bench` that was 1,443 of 18,795 such draws.
+
 ## Tablebases
 
 - Syzygy probing is `src/syzygy`, a Zig port of Pyrrhic (docs/SYZYGY.md). Its move generation
@@ -230,9 +241,9 @@
   move, divided by `LMRHistoryDivisor`. Captures use the main history alone,
   and so does every move of a node that follows a null move or is a singular
   verification (see "Continuation history").
-- The three tables share one bonus and gravity rule, and the evaluation swings
-  that the main history also learns from follow the same gravity, so the sum
-  that the divisor applies to spans about three times the range of one.
+- The three tables share one gravity rule (`add_with_gravity`), and the
+  evaluation swings that the main history also learns from follow it too, so
+  the sum that the divisor applies to spans about three times the range of one.
 
 - Two more terms, each one ply:
   - The next ply has had more than `LMRCutoffCount` beta cutoffs since the
@@ -295,6 +306,59 @@
   were measured together: 1,100 games at 8,000 nodes a move, +22.8 Elo
   (+10.1 to +35.5).
 
+## How fast the quiet histories learn
+
+- A beta cutoff by a quiet move, and a quiet move that no answer brings to
+  alpha, are lessons. `quiet_bonus` grows by `QuietBonusMultiplier` for every
+  ply of depth up to `QuietBonusMax`. The moves tried before the refutation lose
+  `QuietMalusPercent` of what it gains (`credit_quiets`); an unanswered move
+  gains (`credit_unanswered_move`). The continuation histories take the lesson as
+  it is. The main history takes 140% of it, 200% for an unanswered move, and the
+  pawn history 143%, but only 72% for an unanswered move (`MainHistoryPercent`,
+  `UnansweredMainPercent`, `PawnHistoryPercent`, `UnansweredPawnPercent`).
+- The bonuses are about twice those of 5.0.0. They were fitted, not tuned by
+  games: every read and every update of the tables was logged in 40 searches of
+  250,000 nodes, the log was replayed with other rules, and a rule was scored by
+  how well the tables it leaves behind tell the refutation from the other quiet
+  moves of a node. The replay of the old rule gives the values the engine read,
+  all 5.1 million of them. On 20 searches of 800,000 nodes that the fit had not
+  seen the new rule predicts 19% better than the old one, over 12 whole games
+  28%.
+- Prediction is not strength: +4.3 Elo (standard error 1.9) in the 10,602 games
+  of 30,000 nodes a move described in "Checks among the quiet moves", and -2.9
+  (3.8) in the 1,388 of 250,000 there.
+- Captures keep the old bonus under its own names (`CaptureBonusMultiplier`,
+  `CaptureBonusOffset`, `CaptureBonusMax`).
+- A bonus above `HistoryGravityMax` would throw an entry past its limit and make
+  it oscillate. The settings multiply, so `search.zig` checks the largest
+  product their limits allow when the engine is built.
+
+## Checks among the quiet moves
+
+- `Position.check_squares` gives the squares from which a piece of each type
+  attacks the opponent's king. A quiet move that ends on one of its piece's
+  squares is a direct check (`attacks_king`); discovered checks are not looked
+  for.
+- A direct check that loses no exchange gets `SafeCheckBonus` in the move order.
+  In a fit of 6.4 million quiet moves searched at 400 positions it is worth
+  22,000 points of main history for the chance to raise alpha, more than an entry
+  of that table can reach. The histories cannot learn it: the same move from
+  the same square gives check in one position and not in the next.
+- A direct check is not skipped with the other late quiet moves
+  (`LateQuiets`). Pruned moves were searched after all, for the log only: leaving
+  out a check saves 34 nodes at depth 1 and 2, 59 at depth 3 and 96 at depth 4
+  for every node whose result it makes wrong. Reverse futility pruning saves 213.
+- 10,602 games at 30,000 nodes a move, 13 to 25 changes switched on and off at
+  random: not skipping checks +6.0 Elo, the order +5.1 (standard error 1.9).
+  They were the best of 25, which flatters them. Together with the new history
+  rule they gave +15.4 (standard error 5.6) in 790 other games at 80,000 nodes a
+  move against the engine without the three. The time per node is the same.
+- In longer searches little of that is left. 1,388 games at 250,000 nodes a move
+  with each of the three taken back at random: the order +5.5 Elo, not skipping
+  checks -1.1, the history rule -2.9 (standard error 3.8 each), together about
+  +1.5. None differs clearly from nothing, so all three stayed. A change to these
+  rules has to be tested at the length of a real game.
+
 ## Continuation history
 
 - `ContinuationHistory` is indexed by the piece and target square of an earlier
@@ -307,9 +371,8 @@
   (`CONTINUATION_PLIES_AGO`, counted from the previous move). Move ordering
   adds all three with the weights `ContHistWeight1`, `ContHistWeight2` and
   `ContHistWeight4`, late move reductions use the first two, and a beta cutoff
-  by a quiet move updates all three for every quiet move searched, with the
-  bonus and gravity rule of the main history. An earlier null move has no
-  entry.
+  by a quiet move updates all three for every quiet move searched ("How fast the
+  quiet histories learn"). An earlier null move has no entry.
 - A node that follows a null move or is a singular verification
   (`is_null_or_singular`) neither reads nor updates the table for its own moves,
   and does not set a counter move. Its children still credit them there when
@@ -370,9 +433,9 @@
   of victim value is 3200 and the history spans ±`HistoryGravityMax` (15649),
   so the victim term leads but a saturated history can lift a capture past
   one of a more valuable piece. An en passant capture counts as a pawn.
-- On a beta cutoff every capture searched at the node is updated with the same
-  bonus and gravity rule as the quiet history: the cutoff move up, the other
-  captures down. Captures are updated whether a capture or a quiet move cut.
+- On a beta cutoff every capture searched at the node is updated by
+  `capture_bonus` with the gravity rule of the quiet histories: the cutoff move
+  up, the other captures down. Captures are updated whether a capture or a quiet move cut.
 - The table is halved between searches and cleared on a new game, like the
   other histories.
 
@@ -426,20 +489,18 @@
   depth, 6% of the exact entries of PV nodes in `bench`. Storing one ply less
   there is untested.
 - A node where no move reaches alpha raises the histories of the quiet move that
-  led to it, the main one and the continuations, by half the bonus the node's own
-  best move would have had (`credit_unanswered_move`). Without this rule a move learns from what follows it
+  led to it, by the bonus the node's own best move would have had
+  (`credit_unanswered_move`). Without this rule a move learns from what follows it
   only through the evaluation swing.
 - Quiet moves have one more history, by the pawn structure (512 slots by the pawn
   key), the piece and its target: where a piece belongs depends on the pawns. It
-  counts in the move order like the main history. It learns from beta cutoffs
-  only, and is not part of the reductions.
+  counts in the move order like the main history. It is not part of the
+  reductions.
 
 ## Move picking
 
-`movepick.zig` hands the moves of a node to the search one at a time. The
-order is part of the search's behaviour, ties included, so every speed-up
-here reproduces the same sequence of moves; `bench` and the per-position node
-counts do not move.
+`movepick.zig` hands the moves of a node to the search one at a time. Most nodes are cut off after
+one or two moves, so nothing is computed before the search asks for a move that depends on it.
 
 ### The list
 
@@ -454,167 +515,113 @@ counts do not move.
 
 ### The order
 
-- Every move gets a score when the node's list is built:
-  - the hash move 6,000,000;
-  - a capture `MVV-LVA * 32 + capture history`, plus 1,000,000 if its
-    exchange passes SEE at `-MovepickSEEMargin`; an en passant capture always
-    gets the 1,000,000 and is never put through SEE;
+- The hash move first, if the position has it. After it the move with the greatest score, and of
+  equal ones the first in the list:
+  - a capture `MVV-LVA * 32 + capture history`, plus 1,000,000 if its exchange passes SEE at
+    `-MovepickSEEMargin`; an en passant capture always gets the 1,000,000 and is never put through
+    SEE;
   - the killers 900,000 and 800,000, the counter move 600,000;
-  - any other quiet move its history, the one by pawn structure, and the
-    weighted continuation histories.
+  - any other quiet move (a "plain" one) its history, the one by pawn structure, the weighted
+    continuation histories, and `SafeCheckBonus` if it is a safe direct check.
 
-  A queen promotion adds 1,000,000 and a knight promotion 650,000 to
-  whichever of these applies. Quiet scores and the capture history term are
-  read before the first move is searched, because the search of earlier moves
-  changes those tables.
-- Pick `i` scans slots `i + 1 .. n` carrying a move and its score, starting
-  with the move in slot `i`. Whenever the carried score is strictly less than
-  the score in a slot, the two are exchanged. The carried move at the end goes
-  to slot `i` and is the pick. This picks the first maximum, and moves each
-  earlier running maximum to the slot of the next one. It is not a stable
-  sort: which of several equal moves comes first later depends on these
-  exchanges. Most quiet moves tie, so "find the maximum and swap it in" or
-  any stable sort searches a different tree.
-- The search uses the 0-based pick number for the reduction tables and its
-  `index > 1` test, and asks whether the pick is a winning
-  capture: a score of at least 1,000,000 - 32768. That is a test on the
-  score, so a queen-promotion capture counts as winning even when its
-  exchange loses.
+  A queen promotion adds 1,000,000 and a knight promotion 650,000 to whichever of these applies.
+- The pick changes places with the move in the slot of its pick number. The moves not yet picked are
+  therefore always the rest of the list, which is what the early exits below look at.
+- A capture that scores at least 1,000,000 - 32768 is a winning one for the search: late move
+  reductions and the quiescence search ask for that. `movepick.zig` does not compile if a capture
+  that wins its exchange can score less, or one that loses it as much.
 
-### What is exact and why
+### What is computed when
 
-- Exchanges on demand. SEE depends on the position only, and the node's
-  position is the same before each of its moves, so the exchange of a capture
-  can be evaluated any time before that capture is played. A capture is
-  scored as if its exchange won and marked pending. A stored score is then
-  never below the true one, so "carried >= stored" already proves that the
-  scan would not exchange, whatever SEE says. Only when a pending score
-  exceeds the carried score is the exchange evaluated (the score drops by
-  1,000,000 if it loses) and the comparison repeated with the true value. The
-  carried move is settled before its scan starts, so the carried score is
-  always true. The last remaining move needs no comparison and stays pending
-  until the search asks whether it is a winning capture, which is why the
-  search asks before playing the move.
-- Hash move first, scan later. The hash move scores at least 6,000,000 and
-  every other move less, so pick 0 is the hash move whatever the scan does.
-  It is returned without scanning or evaluating anything. Pick 0's scan runs
-  when a second move is requested, or when the search asks for the unpicked
-  moves, and leaves the list as the eager scan would have; no table it reads
-  has changed, because all scores were taken when the list was built.
-  That the hash move outscores every other move is checked when the engine
-  is built: `movepick.zig` derives the largest score any other move can get
-  from the score constants, the MVV-LVA table, the range of a
-  capture-history and of a continuation-history entry and the upper limits
-  of `HistoryGravityMax` and of the continuation weights, and does not
-  compile unless the hash move's score is above it. The main history is
-  bounded by its gravity rule, not by its type, which is why the upper
-  limit of the tunable stands in for it. The same check covers the
-  winning-capture test: a capture whose exchange wins cannot score below
-  the floor, and one whose exchange loses stays below it unless it promotes
-  to a queen.
-- Scan without branches. Once no exchange is pending, a slot becomes
-  `min(carried, slot)` and the carried score `max(carried, slot)`, and the
-  two moves are exchanged through a mask of the comparison. That is the same
-  result as the conditional exchange.
-- Scan by blocks. While exchanges are pending the scan compares a block of
-  scores against the carried score and visits only the slots that exceed it,
-  in order, recomputing the mask after each exchange. The block is
-  `std.simd.suggestVectorLength(i32)` scores, at most 16: four with NEON and
-  SSE, eight with AVX2 and on AArch64 CPUs with SVE (256 bits are suggested
-  there, docs/BUILD.md, and compile to two NEON halves), sixteen with AVX-512
-  at 512 bits. The scan is correct at every length, and the tests run 4, 8
-  and 16 on any host; the SVE case has not been timed. The score array is
-  padded with the minimum integer so that a full block past the end is
-  readable and never exceeds the carried score.
-- Leaving the loop early. In `negamax`, once late move, history or futility
-  pruning has set `skip_quiet`, a quiet move that is neither a killer nor a
-  promotion (`is_prunable_quiet`) is skipped after the excluded-move test and
-  the count of quiet moves, and that count is not read after the loop. If
-  every unpicked move is of that kind, the remaining iterations can only
-  skip; no search runs between them, so the killers they would compare
-  against are the ones the check used, and the loop ends. In
-  `quiescence_search` outside check, a capture scored below the
-  winning-capture floor is skipped. Picks come in
-  non-increasing true score, so once one capture is below the floor every
-  unpicked capture is too, and if only captures are left the loop ends.
+- The first pick looks for the hash move in the list and returns it. No move has a score yet. In
+  `bench` (8,196,737 nodes) 512,149 of 3,328,581 lists begin with the hash move, and 356,027 of them
+  never ask for a second one.
+- The second pick, or the first without a hash move, scores the captures, the promotions, the
+  killers and the counter move. A block of moves is compared with the favourites of the node and
+  with the capture and promotion bits at once, and only the moves that stand out are visited. The
+  plain quiet moves get `UNSCORED`, less than any score.
+- An exchange is evaluated when the capture is the best move left. It is scored as if it won. If it
+  loses, it falls by 1,000,000 and the best move is looked for again. A capture that is never the
+  best one left costs no exchange evaluation.
+- The plain quiet moves are scored when the best move left is below the counter move: then a quiet
+  move or a losing capture is due. The build fails if a plain quiet move could score more than the
+  counter move. Of the 1,405,356 lists that hold plain quiet moves when they are scored, 797,916 get
+  there.
+- Scores are thus read late: those of the captures after the search of the hash move, those of the
+  quiet moves after the search of the captures and the killers. The order knows what those subtrees
+  taught the histories. The squares threatened at the node are kept in the picker, because move
+  generation in the child overwrites those of the position.
+- A score and the slot of its move share one 32-bit integer, the score above the slot counted from
+  the end. The best move is then the maximum of a list of integers, which takes one vector
+  instruction for every four moves (eight with AVX2, sixteen with AVX-512), and of equal scores the
+  first slot wins without a further rule.
+- The keys are not read back at once with a wider load than they were written with. A processor can
+  hand a store that is still under way only to a load it covers, and any other load waits until the
+  store has reached the cache. So the scoring loops return the greatest key they wrote, and the list is not
+  searched again at once; the picker's context (`SearchContext.set`) is filled in place, not returned
+  and copied; and two moves change places as whole moves (`std.mem.swap` does it byte by byte).
+  Two such loads are left: the one after a capture has been found to lose an exchange and got its new
+  key, and the search for the hash move in a list just generated.
+- In quiescence search the picker is given the stricter of `MovepickSEEMargin` and `QSSEEMargin`.
+  A capture outside check that fails `QSSEEMargin` is not searched there, so one evaluation decides
+  both. It used to be two, 1.2M of 8.7M evaluations. The hash move and an en passant capture are the
+  two that the picker passes without evaluation.
 
-`src/tests/movepick.zig` checks the first four against a plain implementation
-of the order above, for blocks of 4, 8 and 16 on any host: random lists with
-heavy ties, random pending sets and exchange results, hash moves in random
-slots, picks stopped at a random point, and the winning-capture question and
-the unpicked moves asked for at random. The early exits are checked by running
-each loop's skip rule with and without the exit over the same random lists
-and requiring the same sequence of searched picks, and the three predicates
-(`is_prunable_quiet`, `only_prunable_quiets`, `only_captures`) on every kind
-of move.
+### Leaving the loop early
+
+- In `negamax`, once late move, history or futility pruning has set `skip_quiet`, a quiet move that
+  is no killer, no promotion and no direct check (`LateQuiets.skips`) is skipped after the
+  excluded-move test and the count of quiet moves, and that count is not read after the loop. If
+  every unpicked move is of that kind, the remaining iterations can only skip; no search runs between
+  them, so the killers they would compare against are the ones the check used, and the loop ends.
+- In `quiescence_search` outside check, a capture scored below the winning-capture floor is skipped.
+  Picks come in non-increasing score, so once one capture is below the floor every unpicked capture
+  is too, and if only captures are left the loop ends.
+
+`src/tests/movepick.zig` runs the picker over random lists with heavy ties, for blocks of 4, 8 and 16
+on any host, and checks that the hash move comes first, that the true scores never rise, that
+every move comes once, and that no score and no exchange is asked for twice or before it is needed.
+The early exits are checked by running each loop's skip rule with and without the exit over the same
+lists, and the predicates (`is_prunable_quiet`, `LateQuiets`, `only_captures`) on every kind of move.
 
 ### Measurements
 
-The figures in this section were taken with an earlier network and search
-tune, for which `bench` searched 15,472,869 nodes; the count of the current
-tree is in `bench.nodes`.
+On an Arm Neoverse N1, user CPU time per node at 200,000 nodes a position, 394 positions of games
+compared one by one (the trees differ, hence the wide errors):
 
-On an idle Zen 4 server CPU, one thread, alternating runs, identical node
-counts, the picker with the early exits against the allocator-backed lists
-and the eager selection sort: `bench` +10.1% nodes per second and 3-second
-searches +10.65%. The fixed-capacity list alone is +2.4% and +2.8% of that.
-Those runs predate the scoring change below.
+| Against the picker that scored every move at once | Nodes per second |
+|---|---|
+| hash move first, late scores, one key per move | +6.8% (standard error 1.8) |
+| and one exchange margin and one set of entry checks in quiescence search | +8.7% (1.8) |
 
-Counts over `bench` (6,246,026 nodes build a list, 13.8 moves each):
+Not waiting for stores is +1.0% (0.2) more, with the same tree.
 
-| | eager, full loops | now |
-|---|---:|---:|
-| picks | 34,128,161 | 19,272,936 |
-| SEE calls for ordering | 12,931,875 | 9,128,152 |
-| slots compared by the scans | 487,702,175 | 324,458,264 |
-| first picks served with no scan | 0 | 1,470,992 (876,362 never scanned) |
+At equal nodes the late scores of the quiet moves are worth +1.9 Elo (standard error 3.6, 2,240 games
+at 40,000 nodes a move), so they cost no strength.
 
-The early exits fire 1,745,395 times and remove 14,855,225 picks. A scan
-finds 4.8 slots above the carried score per pick. With blocks of four (NEON
-without SVE, SSE) that is about one per block, so skipping whole blocks saves
-little there; the time went into mispredicted exchanges, which the
-branch-free scan removes.
+Trees to depth 11 over 400 positions of games are 2.4% smaller (standard error 2.4) with the late
+scores and the new order of equal moves, those of 200 endings to depth 13 2.1% larger (4.0).
 
-Retired instructions for `bench` on an Apple M4. The builds are commit
-870eeab with these changes alone, row by row: the absolute counts are not
-those of a build that also has the later changes.
+Older findings that still hold:
 
-| | instructions |
-|---|---:|
-| allocator-backed lists, eager selection sort | 112.8e9 |
-| fixed-capacity list | 111.0e9 |
-| picker and early exits | 111.1e9 |
-| node invariants of the scoring read once | 107.5e9 |
+- The fixed-capacity list instead of an allocator-backed one: +2.4% nodes per second on a Zen 4
+  server CPU.
+- The scorer reads the ply, the killers, the previous moves and the base of each continuation table
+  once per node (`SearchContext.set`). The compiler cannot prove that storing a score leaves the
+  searcher untouched and read them again for every move: 3.2% more instructions in `bench`.
+- Counting the unpicked captures and promotions instead of rescanning the unpicked moves at a skipped
+  move: two counters kept up to date for every scored and every picked move execute more than those
+  rescans.
+- Generating moves through a local length that is stored into the list once: no difference.
 
-- The picker hardly changes the instruction count; its gain is in
-  mispredictions. In the sampling profile the selection scan was 9.7% of the
-  run before and its lines are about 1.3% after; `negamax` self time went
-  from 17.5% to 12.0%, `see_threshold` from 4.8% to 4.1%, and
-  `ArrayList.append` and the buffer allocator (0.6%) are gone.
-- Scoring was the largest remaining cost at about 6.5% of the run. It read the
-  ply, both killers, the previous moves and the base of each continuation
-  table again for every move, because the compiler cannot prove that storing
-  a score leaves the searcher untouched. `SearchContext.at` reads them once
-  per node: 3.2% fewer instructions, and 2.4% fewer cycles as the median of
-  five alternating pairs (-5.4% to +0.6%).
+No difference on top of the present picker, and left out (standard errors 0.1% to 0.4%):
 
-Tried and left out:
-
-- A picker whose scan was an out-of-line function with a `std.StaticBitSet`
-  for the pending marks retired 6% more instructions than the plain scalar
-  scan: most lists are short quiescence lists, where the call and the
-  by-value bit set copy cost more than the scan. The scan is inlined into the
-  move loop; only the SEE call and the replay of the deferred hash step are
-  out of line.
-- Counting the unpicked captures and promotions instead of rescanning the
-  unpicked moves at a skipped move. On `bench` 3,057,765 checks lead to
-  1,745,395 exits, so 0.75 checks per exit stop at a move that keeps the loop
-  alive. Two counters kept up to date for every scored and every picked move
-  would execute more than those rescans.
-- Generating moves through a local length that is stored into the list once.
-  The list's length is otherwise reloaded after every move stored. 0.18%
-  fewer instructions, and no difference in cycles over nine alternating
-  pairs on the M4.
+- fetching the history rows of the node before its moves are generated (-0.1%);
+- an all-zero table in place of a missing previous move, which saves three tests per quiet move
+  (-0.4%);
+- marking 20 rare paths of `negamax` and the quiescence search as unlikely (+0.3%);
+- scoring the remaining quiet moves again before every pick, at depth 2, 4 or 6 and above: trees of
+  -0.8%, +2.3% and +1.1% (2.2).
 
 ## Testing many changes at once
 

@@ -353,8 +353,8 @@ candidate_mean_abs`) and `eval_scale` (`factor` in permille, rounded). When `eva
 500–2000 range the line is still printed, with a warning and exit code 1. Exit code 2 means bad options.
 
 `EvalScale` multiplies the network output as it enters the static evaluation (`raw * EvalScale / 1000`, truncated),
-so the post-scaling, correction history and the hash table all see the scaled value; 1000, the default for
-Dianguang-5, is an exact identity. A network that was tested with another value becomes the default network together
+so the post-scaling, correction history and the hash table all see the scaled value. The default
+is 996 for builds with both Huoshi feature families. Other builds use 1000, an exact identity. A network that was tested with another value becomes the default network together
 with that value (`DEFAULT_EVAL_SCALE` in `src/engine/hce.zig`). The network file is never rewritten: the output weights of a single-layer network are small integers (at
 most 127 in magnitude), so re-rounding them adds eval noise of about 10 cp RMS per position that a mean cannot show,
 and a network whose weights already sit at the 127 clip, as Dianguang-1's do, could not be scaled up at all. Datagen and

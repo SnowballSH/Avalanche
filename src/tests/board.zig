@@ -1,6 +1,7 @@
 const std = @import("std");
 const types = @import("../chess/types.zig");
 const tables = @import("../chess/tables.zig");
+const cuckoo = @import("../chess/cuckoo.zig");
 const position = @import("../chess/position.zig");
 const perft = @import("../chess/perft.zig");
 const utils = @import("../chess/utils.zig");
@@ -247,6 +248,37 @@ fn reference_material_draw(pos: *const position.Position) bool {
         if (@popCount(bb) == 1 and bb | kings == all) return true;
     }
     return false;
+}
+
+const DirectChecks = struct { given: usize = 0, not_given: usize = 0 };
+
+fn expect_direct_checks(counts: *DirectChecks, pos: *position.Position, moves: []const types.Move) !void {
+    switch (pos.turn) {
+        inline else => |mover| {
+            const opponent = comptime mover.invert();
+            const king = pos.piece_bitboards[types.Piece.new_comptime(opponent, .King).index()];
+            const check_squares = pos.check_squares(mover);
+            for (moves) |move| {
+                if (move.is_capture() or move.is_promotion() or move.is_castle()) continue;
+                const piece = pos.mailbox[move.from];
+                const to: types.Square = @fromBackingInt(@intCast(move.to));
+                support.play(pos, move);
+                const occupied = pos.all_pieces(.White) | pos.all_pieces(.Black);
+                const attacks = if (piece.piece_type() == .Pawn) tables.get_pawn_attacks(mover, to) else tables.get_attacks(piece.piece_type(), to, occupied);
+                support.undo(pos, move);
+                const gives_check = attacks & king != 0;
+                try expectEqual(gives_check, search.attacks_king(&check_squares, piece, move));
+                if (gives_check) counts.given += 1 else counts.not_given += 1;
+            }
+        },
+    }
+}
+
+test "check squares: they name exactly the quiet moves whose own piece attacks the king" {
+    var counts: DirectChecks = .{};
+    try walk_random_games(0xC4EC_5C0A_4E55_EED5, 20, 120, &counts, expect_direct_checks);
+    try expect(counts.given > 1000);
+    try expect(counts.not_given > 100_000);
 }
 
 test "draw: material draws match the reference on random sparse positions" {
@@ -594,4 +626,75 @@ test "move parsing: text that is not a legal move of the position is no move" {
     }
     try expectEqual(types.MoveFlags.DOUBLE_PUSH, types.Move.parse(pos, "e2e4").?.get_flags());
     try expectEqual(types.MoveFlags.PR_ROOK, types.Move.parse(pos, "a7a8r").?.get_flags());
+}
+
+fn walked_attacks(square: usize, occ: types.Bitboard, comptime steps: [4][2]i8) types.Bitboard {
+    var attacks: types.Bitboard = 0;
+    for (steps) |step| {
+        var file: i8 = @intCast(square % 8);
+        var rank: i8 = @intCast(square / 8);
+        while (true) {
+            file += step[0];
+            rank += step[1];
+            if (file < 0 or file > 7 or rank < 0 or rank > 7) break;
+            const reached = @as(types.Bitboard, 1) << @intCast(rank * 8 + file);
+            attacks |= reached;
+            if (occ & reached != 0) break;
+        }
+    }
+    return attacks;
+}
+
+test "sliding attacks: computed and looked up, they are those of a walk along the lines" {
+    support.init_tables();
+    tables.init_rook_attacks();
+    tables.init_bishop_attacks();
+    var prng = std.Random.DefaultPrng.init(0x51DE);
+    const random = prng.random();
+    for (0..types.N_SQUARES) |sq| {
+        const square: types.Square = @fromBackingInt(@intCast(sq));
+        for (0..2_000) |round| {
+            const sparse = random.int(u64) & random.int(u64);
+            const occ = switch (round) {
+                0 => 0,
+                1 => std.math.maxInt(u64),
+                else => if (round % 2 == 0) sparse else sparse & random.int(u64),
+            };
+            const straight = walked_attacks(sq, occ, .{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } });
+            const diagonal = walked_attacks(sq, occ, .{ .{ 1, 1 }, .{ 1, -1 }, .{ -1, 1 }, .{ -1, -1 } });
+            try expectEqual(straight, tables.computed_rook_attacks(square, occ));
+            try expectEqual(straight, tables.looked_up_rook_attacks(square, occ));
+            try expectEqual(diagonal, tables.computed_bishop_attacks(square, occ));
+            try expectEqual(diagonal, tables.looked_up_bishop_attacks(square, occ));
+        }
+    }
+}
+
+test "upcoming repetition: only a move of the side to move goes back to an earlier position" {
+    support.init_search();
+    const pos = try support.new_position();
+    defer support.destroy_position(pos);
+
+    const ROOKS = "r6k/8/8/8/8/8/P7/R6K b - - 0 1";
+    for ([_]struct { fen: []const u8 = ROOKS, moves: []const []const u8, repeats: bool }{
+        .{ .moves = &.{ "h8g8", "a1c1", "g8h8" }, .repeats = true },
+        .{ .moves = &.{ "h8g8", "a1c1" }, .repeats = false },
+        .{ .moves = &.{ "h8g8", "a2a3", "g8h8" }, .repeats = false },
+        .{ .moves = &.{ "h8g8", "a1c1", "g8g7", "c1f1", "g7h8" }, .repeats = true },
+        .{ .moves = &.{ "h8g8", "a1c1", "g8g7", "c1c4", "g7h8" }, .repeats = false },
+        // Back at a8 the black rook would repeat the first position, but White is to move.
+        .{ .moves = &.{ "a8b8", "h1g1", "b8c8", "g1h1", "c8d8" }, .repeats = false },
+        // With the bishop between a1 and e1 the rook cannot go back in one move.
+        .{ .fen = "7k/8/8/8/8/8/8/R6K b - - 0 1", .moves = &.{ "h8g8", "a1a3", "g8g7", "a3e3", "g7h7", "e3e1", "h7h8" }, .repeats = true },
+        .{ .fen = "7k/8/8/8/8/8/8/R1B4K b - - 0 1", .moves = &.{ "h8g8", "a1a3", "g8g7", "a3e3", "g7h7", "e3e1", "h7h8" }, .repeats = false },
+    }) |case| {
+        pos.set_fen(case.fen);
+        var history: [8]u64 = undefined;
+        history[0] = pos.hash;
+        for (case.moves, 1..) |text, ply| {
+            _ = try support.play_uci(pos, text);
+            history[ply] = pos.hash;
+        }
+        try expectEqual(case.repeats, cuckoo.has_upcoming_repetition(pos, history[0 .. case.moves.len + 1]));
+    }
 }

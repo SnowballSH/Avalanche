@@ -521,13 +521,13 @@ test "multi net: a file in the documented layout round-trips" {
     defer std.testing.allocator.destroy(net);
 
     const ft_bytes = weights.INPUT_SIZE * arch.HIDDEN_SIZE * 2;
-    const file = try std.testing.allocator.alloc(u8, 25334400);
+    const file = try std.testing.allocator.alloc(u8, @sizeOf(parity.Net));
     defer std.testing.allocator.free(file);
     @memset(file, 0xAA);
     var offset: usize = 0;
     const sections = [_][]const u8{
         "AVALNNUE",
-        std.mem.sliceAsBytes(&[_]u32{ 2, 1, 16, 1024, 8, 16, 32, 255, 9, 13, 10, 400, range.l1_shift, 0 }),
+        std.mem.sliceAsBytes(&[_]u32{ weights.FORMAT_VERSION, 1, 16, arch.HIDDEN_SIZE, 8, 16, 32, 255, 9, 13, 10, 400, range.l1_shift, arch.relations }),
         std.mem.asBytes(&net.layer_1),
         std.mem.asBytes(&net.layer_1_bias),
         std.mem.asBytes(&net.head.l1_weights),
@@ -541,7 +541,10 @@ test "multi net: a file in the documented layout round-trips" {
         @memcpy(file[offset..][0..section.len], section);
         offset += section.len;
     }
-    try expectEqual(@as(usize, 64 + ft_bytes + 2048 + 131072 + 512 + 32768 + 1024 + 1024 + 32), offset);
+    try expectEqual(@as(usize, 64 + ft_bytes + arch.HIDDEN_SIZE * 130 + 512 + 32768 + 1024 + 1024 + 32), offset);
+    offset = std.mem.alignForward(usize, offset, 64);
+    @memcpy(file[offset..], std.mem.asBytes(&net.relations));
+    offset += arch.relation_count * arch.HIDDEN_SIZE;
     try expectEqual(file.len, std.mem.alignForward(usize, offset, 64));
 
     platform.io = std.testing.io;
@@ -610,12 +613,33 @@ fn expect_accumulators_rebuilt(pos: *position.Position) !void {
     try std.testing.expectEqualSlices(i16, &rebuilt.own, &engine.white);
     try std.testing.expectEqualSlices(i16, &rebuilt.opp, &engine.black);
 
+    if (arch.relations != 0) @import("../engine/nnue/relations.zig").reference(pos, &weights.MODEL.relations, &rebuilt.own, &rebuilt.opp);
     const bucket = parity.output_bucket(pos);
     const expected = if (pos.turn == types.Color.White)
         weights.evaluate(&rebuilt.own, &rebuilt.opp, bucket)
     else
         weights.evaluate(&rebuilt.opp, &rebuilt.own, bucket);
     try expectEqual(expected, hce.evaluate_nnue(pos));
+}
+
+test "relations: a line that is evaluated only at its end has the right sums at every position" {
+    if (arch.relations == 0) return error.SkipZigTest;
+    support.init_tables();
+    const pos = try support.position_at("r3k2r/1P3ppp/8/3pP3/8/8/5PPP/R3K2R w KQk d6 0 1");
+    defer support.destroy_position(pos);
+    // En passant, both kings over the middle, a promotion with capture, castling and a check.
+    const line = [_][]const u8{ "e5d6", "e8d7", "b7a8q", "h8a8", "e1c1", "a8a1", "c1b2" };
+    var moves: [line.len]types.Move = undefined;
+    for (&moves, line) |*move, text| move.* = try support.play_uci(pos, text);
+
+    try expect_accumulators_rebuilt(pos);
+    const evaluator = &pos.evaluator.nnue_evaluator;
+    for (evaluator.storage.?.stack.states[0..evaluator.depth]) |state| try expect(state.relation_source != null);
+    var left = moves.len;
+    while (left > 0) : (left -= 1) {
+        support.undo(pos, moves[left - 1]);
+        try expect_accumulators_rebuilt(pos);
+    }
 }
 
 test "multi net: a rebuild from the cache of an unrelated position equals a scalar one" {
@@ -705,8 +729,8 @@ test "multi net: incremental accumulators equal a rebuild after every move of ra
 }
 
 fn set_wide_weights_of_every_row(net: *parity.Net, per_row: usize, values: []const i16) void {
-    const spacing = 21;
-    comptime std.debug.assert(spacing % 2 == 1 and std.math.isPowerOfTwo(arch.HIDDEN_SIZE));
+    const spacing = 23;
+    comptime std.debug.assert(std.math.gcd(spacing, arch.HIDDEN_SIZE) == 1);
     for (0..weights.INPUT_SIZE) |row| {
         for (0..per_row) |i| {
             const column = (row + i * spacing) % arch.HIDDEN_SIZE;

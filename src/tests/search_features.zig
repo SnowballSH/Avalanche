@@ -201,6 +201,27 @@ test "search: a move that a later window of the iteration refutes does not repla
     try expect(!s.improves_on_the_previous_best());
 }
 
+test "go nodes: a search on one thread stops at the limit to the node" {
+    const lines = [_][]const u8{
+        "r2qr1k1/pb1nbppp/1pn1p3/2ppP3/3P4/2PB1NN1/PP3PPP/R1BQR1K1 w - - 4 12",
+        "2rr2k1/1p4bp/p1q1p1p1/4Pp1n/2PB4/1PN3P1/P3Q2P/2RR2K1 w - f6 0 20",
+    };
+    for (lines) |line| {
+        var f = try support.SearchFixture.init(line);
+        defer f.deinit();
+        for (0..17) |checks| {
+            for ([_]u64{ 0, 1, 15, 100, search.LIMIT_CHECK_INTERVAL - 1 }) |nodes_after_a_check| {
+                const limit = checks * search.LIMIT_CHECK_INTERVAL + nodes_after_a_check;
+                if (limit == 0) continue;
+                f.renew_searcher();
+                f.searcher.max_nodes = limit;
+                _ = f.run(null);
+                try expectEqual(limit, f.searcher.total_nodes());
+            }
+        }
+    }
+}
+
 test "go mate: stops once a short enough mate is proven" {
     var f = try support.SearchFixture.init("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4");
     defer f.deinit();
@@ -456,7 +477,6 @@ test "search: a node whose moves all fail low names no best move of its own and 
 fn negamax_below_the_root(f: *support.SearchFixture, comptime node: search.NodeType, depth: usize, alpha: i32, beta: i32) i32 {
     const s = f.searcher;
     s.ply = 1;
-    s.root_history_len = s.hash_history.items.len - 1;
     s.time_stop = false;
     return switch (f.pos.turn) {
         inline else => |turn| s.negamax(f.pos, turn, .scaled, depth, alpha, beta, false, node, false),
@@ -601,7 +621,7 @@ test "reverse futility: a node far above beta returns at once, unless the table 
     try expect(try nodes_far_above_beta(1) > 1);
 }
 
-test "unanswered move: a quiet move gains the main and the continuation history, a capture neither" {
+test "unanswered move: a quiet move gains in the main, the pawn and the continuation history, a capture in none" {
     var f = try support.SearchFixture.init(types.DEFAULT_FEN);
     defer f.deinit();
     const s = f.searcher;
@@ -614,17 +634,43 @@ test "unanswered move: a quiet move gains the main and the continuation history,
     s.move_history[1] = move;
     s.moved_piece_history[1] = .WHITE_KNIGHT;
     s.threatened_history[1] = 0;
+    s.pawn_slot_history[1] = 7;
     const main = search.quiet_history_entry(&s.move_histories.main[0], 0, move);
     const continuation = &s.move_histories.continuation[types.Piece.BLACK_PAWN.pure_index()][@backingInt(types.Square.e5)][types.Piece.WHITE_KNIGHT.pure_index()][move.to];
 
-    s.credit_unanswered_move(.White, 100);
-    try expectEqual(@as(i16, 100), main.*);
-    try expectEqual(@as(i16, 100), continuation.*);
+    const by_pawns = &s.move_histories.by_pawns[7][types.Piece.WHITE_KNIGHT.pure_index()][move.to];
 
-    s.move_history[1] = types.Move.new_from_to_flag(.g1, .f3, .CAPTURE);
-    s.credit_unanswered_move(.White, 100);
-    try expectEqual(@as(i16, 100), main.*);
-    try expectEqual(@as(i16, 100), continuation.*);
+    for ([_]types.Move{ move, types.Move.new_from_to_flag(.g1, .f3, .CAPTURE) }) |credited| {
+        s.move_history[1] = credited;
+        s.credit_unanswered_move(.White, 100);
+        try expectEqual(parameters.UnansweredMainPercent, main.*);
+        try expectEqual(parameters.UnansweredPawnPercent, by_pawns.*);
+        try expectEqual(@as(i16, 100), continuation.*);
+    }
+}
+
+test "refutation by a quiet move: it gains in every quiet history, those tried before it lose less" {
+    var f = try support.SearchFixture.init(types.DEFAULT_FEN);
+    defer f.deinit();
+    const s = f.searcher;
+    const refutation = try f.move("g1f3");
+    const tried = try f.move("b1a3");
+    const knight = types.Piece.WHITE_KNIGHT.pure_index();
+
+    for ([_]bool{ true, false }) |with_continuation| {
+        s.reset_heuristics(true);
+        s.ply = 1;
+        s.move_history[0] = types.Move.new_from_to(.e7, .e5);
+        s.moved_piece_history[0] = .BLACK_PAWN;
+        s.credit_quiets(f.pos, .White, 0, &.{ tried, refutation }, refutation, 1000, with_continuation);
+        const by_pawns = &s.pawn_history_of(f.pos)[knight];
+        const continuation = &s.move_histories.continuation[types.Piece.BLACK_PAWN.pure_index()][@backingInt(types.Square.e5)][knight];
+        for ([_]types.Move{ refutation, tried }, [_]i32{ 100, -parameters.QuietMalusPercent }) |move, percent| {
+            try expectEqual(@divTrunc(10 * percent * parameters.MainHistoryPercent, 100), search.quiet_history_entry(&s.move_histories.main[0], 0, move).*);
+            try expectEqual(@divTrunc(10 * percent * parameters.PawnHistoryPercent, 100), by_pawns[move.to]);
+            try expectEqual(if (with_continuation) 10 * percent else 0, continuation[move.to]);
+        }
+    }
 }
 
 fn history_of_a_move_answered_by_a_draw(depth: usize, alpha: i32) !i16 {
@@ -635,6 +681,7 @@ fn history_of_a_move_answered_by_a_draw(depth: usize, alpha: i32) !i16 {
     try play_below_the_root(&f, &.{ "g1h1", "b8a8", "h1g1" });
     s.eval_history[0] = -hce.MateScore;
     s.threatened_history[0] = 0;
+    s.pawn_slot_history[0] = 0;
 
     _ = negamax_below_the_root(&f, .PV, depth, alpha, 5000);
     return search.quiet_history_entry(&s.move_histories.main[0], 0, s.move_history[0]).*;

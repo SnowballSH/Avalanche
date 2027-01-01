@@ -114,6 +114,7 @@ pub fn evaluate(net: *const Net, pos: *const position.Position) Evaluation {
     var black: arch.Accumulator align(64) = undefined;
     accumulate(&net.layer_1, &net.layer_1_bias, pos, types.Color.White, &white);
     accumulate(&net.layer_1, &net.layer_1_bias, pos, types.Color.Black, &black);
+    @import("relations.zig").reference(pos, &net.relations, &white, &black);
     const own = if (pos.turn == types.Color.White) &white else &black;
     const opp = if (pos.turn == types.Color.White) &black else &white;
     const bucket = output_bucket(pos);
@@ -404,6 +405,7 @@ fn activations_of(net: *const Net, pos: *const position.Position) head_multi.Act
     var opp: arch.Accumulator align(64) = undefined;
     accumulate(&net.layer_1, &net.layer_1_bias, pos, pos.turn, &own);
     accumulate(&net.layer_1, &net.layer_1_bias, pos, pos.turn.invert(), &opp);
+    @import("relations.zig").reference(pos, &net.relations, if (pos.turn == .White) &own else &opp, if (pos.turn == .White) &opp else &own);
     var activations: head_multi.Activations align(64) = undefined;
     head_multi.activate(&own, &opp, &activations);
     return activations;
@@ -542,6 +544,7 @@ fn run_speed(out: *std.Io.Writer) !u8 {
         sample.* = .{ .white = undefined, .black = undefined, .bucket = output_bucket(pos) };
         accumulate(&weights.MODEL.layer_1, &weights.MODEL.layer_1_bias, pos, types.Color.White, &sample.white);
         accumulate(&weights.MODEL.layer_1, &weights.MODEL.layer_1_bias, pos, types.Color.Black, &sample.black);
+        if (arch.relation_count != 0) @import("relations.zig").reference(pos, &weights.MODEL.relations, &sample.white, &sample.black);
     }
 
     var checksum: u64 = 0;
