@@ -1,3 +1,7 @@
+//! Follow a search through iterative_deepening_mode, search_root_line, negamax
+//! and quiesce, in that order. Supporting methods follow the recursive search.
+//! See docs/SEARCH.md for the reasoning behind the pruning and scoring rules.
+
 const std = @import("std");
 const platform = @import("../platform.zig");
 
@@ -265,6 +269,7 @@ pub const Searcher = struct {
     rng: std.Random.DefaultPrng = std.Random.DefaultPrng.init(0),
     rng_seeded: bool = false,
 
+    // Searcher lifetime and game reset
     pub fn init(self: *Searcher) void {
         const board = platform.allocator.create(position.Position) catch platform.fatal("out of memory: root position of a searcher", .{});
         board.init();
@@ -321,6 +326,7 @@ pub const Searcher = struct {
         self.reset_heuristics(true);
     }
 
+    // Iterative deepening
     pub fn iterative_deepening(self: *Searcher, pos: *position.Position, comptime color: types.Color, max_depth: ?u8) i32 {
         return self.iterative_deepening_mode(pos, color, .scaled, max_depth);
     }
@@ -350,6 +356,7 @@ pub const Searcher = struct {
 
         self.timer = types.Timer.start();
 
+        // Restrict the root before deciding how many PVs to search.
         self.probe_root_tablebase(pos);
         self.build_root_moves(pos, color);
 
@@ -416,6 +423,8 @@ pub const Searcher = struct {
         if (limited) {
             bound = @min(bound, self.strength.max_depth());
         }
+
+        // Search one depth at a time. Each additional PV excludes the earlier root moves.
         outer: while (tdepth <= bound) {
             var pv_index: usize = 0;
             var interrupted = false;
@@ -466,6 +475,8 @@ pub const Searcher = struct {
             }
 
             const share_is_known = tdepth >= parameters.NodeTmDepth and self.shared.nodes > 0;
+
+            // Decide whether to start another depth using the cost of completed iterations.
             const factors = time_management.time_factors(.{
                 .stability = stability,
                 .best_move_share = if (share_is_known) @as(f32, @floatFromInt(self.node_spent_table[bm.from][bm.to])) / @as(f32, @floatFromInt(self.shared.nodes)) else null,
@@ -504,6 +515,7 @@ pub const Searcher = struct {
             tdepth += 1;
         }
 
+        // Select the move to play. A limited engine may choose a lower-ranked line.
         var chosen_line: ?*const RootLine = if (self.line_count > 0 and self.lines[0].pv[0].to_u16() == bm.to_u16()) &self.lines[0] else null;
         if (limited and self.line_count > 0) {
             chosen_line = &self.lines[self.pick_weakened_line()];
@@ -538,6 +550,7 @@ pub const Searcher = struct {
         return score;
     }
 
+    // Aspiration search for one root line. A stop can interrupt any retry.
     fn search_root_line(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, tdepth: usize, previous_score: i32) ?i32 {
         self.ply = 0;
         self.seldepth = 0;
@@ -602,7 +615,20 @@ pub const Searcher = struct {
         }
     }
 
-    pub fn negamax(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, initial_depth: usize, initial_alpha: i32, initial_beta: i32, is_null_or_singular: bool, comptime node: NodeType, cutnode: bool) i32 {
+    // Main search
+    pub fn negamax(
+        self: *Searcher,
+        pos: *position.Position,
+        comptime color: types.Color,
+        comptime mode: hce.EvalMode,
+        initial_depth: usize,
+        initial_alpha: i32,
+        initial_beta: i32,
+        is_null_or_singular: bool,
+        comptime node: NodeType,
+        cutnode: bool,
+    ) i32 {
+        // Step 1. Check limits, draws and the horizon.
         var alpha = initial_alpha;
         var beta = initial_beta;
         var depth = initial_depth;
@@ -649,6 +675,7 @@ pub const Searcher = struct {
 
         self.record_node();
 
+        // An available repetition gives us a floor even if we later prune that move.
         const upcoming_draw = self.contempt_score();
         var alpha_to_beat = initial_alpha;
         if (!is_root and alpha < upcoming_draw and
@@ -661,6 +688,7 @@ pub const Searcher = struct {
             }
         }
 
+        // Step 2. Probe the transposition table.
         var hashmove = types.Move.empty();
         var tthit = false;
         var tt_eval: i32 = 0;
@@ -686,6 +714,7 @@ pub const Searcher = struct {
             }
         }
 
+        // Step 3. Probe Syzygy. Keep any bounds that do not cut off for the final score.
         var tb_min: i32 = -hce.MateScore;
         var tb_max: i32 = hce.MateScore;
         if (syzygy.active() and !is_root and !is_null_or_singular and
@@ -737,7 +766,17 @@ pub const Searcher = struct {
             }
         }
 
-        const raw_eval: i32 = if (in_check) -hce.MateScore + @as(i32, @intCast(self.ply)) else if (tthit and entry.?.static_eval != tt.EVAL_NONE) entry.?.static_eval else if (self.exclude_move[self.ply].to_u16() != 0) self.raw_eval_history[self.ply] else if (is_null_or_singular) -self.raw_eval_history[self.ply - 1] else hce.evaluate_mode(pos, color, mode);
+        // Step 4. Evaluate the position. Store the raw value in the TT and use the corrected value here.
+        const raw_eval: i32 = if (in_check)
+            -hce.MateScore + @as(i32, @intCast(self.ply))
+        else if (tthit and entry.?.static_eval != tt.EVAL_NONE)
+            entry.?.static_eval
+        else if (self.exclude_move[self.ply].to_u16() != 0)
+            self.raw_eval_history[self.ply]
+        else if (is_null_or_singular)
+            -self.raw_eval_history[self.ply - 1]
+        else
+            hce.evaluate_mode(pos, color, mode);
         const static_eval: i32 = if (in_check) raw_eval else self.corrected_eval(pos, color, raw_eval);
 
         var best_score: i32 = static_eval;
@@ -745,6 +784,7 @@ pub const Searcher = struct {
         self.eval_history[self.ply] = static_eval;
         self.raw_eval_history[self.ply] = raw_eval;
 
+        // Consume the parent's reduction before any verification search reuses this ply.
         depth = self.depth_in_hindsight(depth, static_eval, in_check);
 
         const improving = !in_check and self.ply >= 2 and static_eval > self.eval_history[self.ply - 2];
@@ -756,14 +796,17 @@ pub const Searcher = struct {
             self.credit_eval_swing(opp_color, static_eval);
         }
 
+        // Step 4a. Internal iterative reduction when the TT offers too little guidance.
         const entry_is_shallow = !tthit or @as(usize, entry.?.depth) + parameters.IIRTTDepthMargin < depth;
         if (depth >= parameters.IIRDepth and !in_check and entry_is_shallow and self.exclude_move[self.ply].to_u16() == 0 and (on_pv or cutnode)) {
             depth -= 1;
         }
 
+        // Step 5. Prune before generating the full move list.
         if (!in_check and !on_pv and self.exclude_move[self.ply].to_u16() == 0) {
             const eval: i32 = if (tthit and bounds_eval(entry.?.flag, tt_eval, static_eval)) tt_eval else static_eval;
 
+            // 5a. Reverse futility pruning.
             if (@as(i32, @intCast(@abs(beta))) < hce.MateScore - hce.MaxMate and depth <= parameters.RFPDepth and !tt_was_pv) {
                 var n = @as(i32, @intCast(depth)) * parameters.RFPMultiplier;
                 if (improving) {
@@ -774,6 +817,7 @@ pub const Searcher = struct {
                 }
             }
 
+            // 5b. Null move pruning with verification at high depth.
             var nmp_static_eval = eval;
             if (improving) {
                 nmp_static_eval += parameters.NMPImprovingMargin;
@@ -822,6 +866,7 @@ pub const Searcher = struct {
                 }
             }
 
+            // 5c. Razoring.
             if (depth <= parameters.RazoringDepth and eval - parameters.RazoringBase + parameters.RazoringMargin * @as(i32, @intCast(depth)) < alpha) {
                 if (self.must_unwind()) {
                     self.time_stop = true;
@@ -830,6 +875,7 @@ pub const Searcher = struct {
                 return self.quiesce(pos, color, mode, alpha, beta, false);
             }
 
+            // 5d. ProbCut. Test promising captures in quiescence before a reduced search.
             if (!is_null_or_singular and depth >= parameters.ProbCutDepth and
                 depth > parameters.ProbCutReduction and
                 @as(i32, @intCast(@abs(beta))) < hce.MateScore - hce.MaxMate)
@@ -895,6 +941,7 @@ pub const Searcher = struct {
             }
         }
 
+        // Step 6. Generate legal moves and initialize the move picker.
         var movelist: types.MoveList = undefined;
         movelist.len = 0;
         pos.generate_legal_moves(color, &movelist);
@@ -935,6 +982,7 @@ pub const Searcher = struct {
         var quiet_count: usize = 0;
         var legals: usize = 0;
 
+        // Step 7. Search moves in picker order. The picker index includes moves we skip.
         while (picker.next()) |move| {
             const index = picker.index();
             if (move.to_u16() == self.exclude_move[self.ply].to_u16()) {
@@ -953,6 +1001,7 @@ pub const Searcher = struct {
             const prunable_quiet = is_prunable_quiet(move, killers);
             const late_quiets: LateQuiets = .{ .killers = killers, .check_squares = &check_squares, .mailbox = &pos.mailbox };
 
+            // 7a. Apply the quiet cutoff set by an earlier move.
             if (skip_quiet and late_quiets.skips(move)) {
                 if (late_quiets.skips_all(picker.unpicked())) {
                     break;
@@ -966,6 +1015,7 @@ pub const Searcher = struct {
             if (!is_root and index > 1 and !in_check and escapes_mate and has_non_pawns) {
                 const lmr_depth: i32 = @max(@as(i32, @intCast(depth)) - 1 - QuietLMR[@min(depth, 63)][@min(index, 63)], 0);
 
+                // 7b. SEE can reject this move immediately.
                 if (!is_important and depth <= parameters.SEEPruningDepth) {
                     const see_margin = if (is_capture)
                         -parameters.SEENoisyMargin * @as(i32, @intCast(depth)) * @as(i32, @intCast(depth))
@@ -976,6 +1026,7 @@ pub const Searcher = struct {
                     }
                 }
 
+                // Late move, history and futility pruning set skip_quiet for subsequent moves.
                 if (prunable_quiet and depth <= parameters.LMPDepth) {
                     var late = parameters.LMPBase + parameters.LMPMultiplier * depth * depth / 100;
                     if (improving) {
@@ -1006,6 +1057,7 @@ pub const Searcher = struct {
                 self.report_current_move(pos, move, legals, self.iteration_depth);
             }
 
+            // 7c. Singular extension. Search the alternatives at this same ply without the TT move.
             var extension: i32 = 0;
 
             // zig fmt: off
@@ -1037,6 +1089,7 @@ pub const Searcher = struct {
                 }
             }
 
+            // 7d. Set the full child depth before late move reductions.
             const settled = on_pv and !is_root and alpha > initial_alpha and best_move.to_u16() != 0 and depth > 2 and depth < 12;
             const new_depth = @as(usize, @intCast(@as(i32, @intCast(depth)) + extension - 1 - @intFromBool(settled)));
 
@@ -1052,10 +1105,13 @@ pub const Searcher = struct {
 
             var score: i32 = 0;
             const min_lmr_move: usize = if (on_pv) parameters.LMRMinMovePV else parameters.LMRMinMoveNonPV;
+
+            // 7e. Search the first PV move with the full window.
             if (on_pv and legals == 1) {
                 score = -self.negamax(pos, opp_color, mode, new_depth, -beta, -alpha, false, NodeType.PV, false);
             } else {
                 var do_full_search = true;
+                // 7f. Late move reduction (LMR). Probe late moves with a null window.
                 if (!in_check and depth >= parameters.LMRDepth and index >= min_lmr_move and !is_winning_capture) {
                     var reduction: i32 = QuietLMR[@min(depth, 63)][@min(index, 63)];
 
@@ -1104,6 +1160,7 @@ pub const Searcher = struct {
 
                     const rd: usize = @as(usize, @intCast(std.math.clamp(@as(i32, @intCast(new_depth)) - reduction, 1, new_depth + 1)));
 
+                    // Only this probe passes a reduction to depth_in_hindsight in the child.
                     self.reduction_history[self.ply] = @as(i32, @intCast(new_depth)) - @as(i32, @intCast(rd));
                     score = -self.negamax(pos, opp_color, mode, rd, -alpha - 1, -alpha, false, NodeType.NonPV, true);
                     self.reduction_history[self.ply] = 0;
@@ -1111,6 +1168,8 @@ pub const Searcher = struct {
                     do_full_search = score > alpha and rd < new_depth;
                 }
 
+                // 7g. Principal variation search. Verify a promising reduction at full depth,
+                // then reopen the window if the score falls inside it on the PV.
                 if (do_full_search) {
                     score = -self.negamax(pos, opp_color, mode, new_depth, -alpha - 1, -alpha, false, NodeType.NonPV, !cutnode);
                 }
@@ -1120,6 +1179,7 @@ pub const Searcher = struct {
                 }
             }
 
+            // 7h. Restore the parent before handling a stop, PV update or cutoff.
             self.ply -= 1;
             pos.undo_move(color, move);
             _ = self.hash_history.pop();
@@ -1173,6 +1233,7 @@ pub const Searcher = struct {
             }
         }
 
+        // Step 8. Reward the cutoff move and penalize earlier attempts.
         // A result that the static evaluation did not foresee teaches as much as one a ply deeper.
         const lesson_depth: i32 = @intCast(if (static_eval <= alpha) depth + 1 else depth);
 
@@ -1198,6 +1259,7 @@ pub const Searcher = struct {
             self.credit_quiets(pos, color, threatened, quiet_moves.items(), best_move, quiet_bonus(lesson_depth), !is_null_or_singular);
         }
 
+        // Step 9. Apply the repetition floor and tablebase bounds.
         // The repetition is there also if the move that repeats was pruned.
         if (alpha_to_beat > initial_alpha and best_score < alpha_to_beat) {
             best_score = alpha_to_beat;
@@ -1209,6 +1271,7 @@ pub const Searcher = struct {
             self.credit_unanswered_move(opp_color, quiet_bonus(lesson_depth));
         }
 
+        // Step 10. Update correction history and the TT. An excluded move changes the search result.
         if (self.exclude_move[self.ply].to_u16() == 0 and !(is_root and self.root_excluded_count > 0)) {
             if (!in_check and
                 !(is_root and self.root_restricted) and
@@ -1221,6 +1284,7 @@ pub const Searcher = struct {
                 update_correction(self.nonpawn_correction_entry(pos, color, .Black), best_score, static_eval, depth);
             }
 
+            // A score clipped by Syzygy still carries the corresponding bound.
             const tt_flag = if (tb_min != -hce.MateScore and best_score == tb_min)
                 tt.Bound.Lower
             else if (tb_max != hce.MateScore and best_score == tb_max)
@@ -1258,6 +1322,7 @@ pub const Searcher = struct {
         return best_score;
     }
 
+    // Quiescence search
     pub inline fn quiescence_search(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, alpha: i32, beta: i32) i32 {
         if (self.must_unwind()) {
             self.time_stop = true;
@@ -1289,6 +1354,7 @@ pub const Searcher = struct {
 
         self.record_node();
 
+        // Q1. With contempt, detect stalemate before a stand-pat cutoff can hide it.
         var movelist: types.MoveList = undefined;
         movelist.len = 0;
         if (contempt != 0) {
@@ -1309,6 +1375,7 @@ pub const Searcher = struct {
             }
         }
 
+        // Q2. Stand pat is unavailable in check.
         var best_score = -hce.MateScore + @as(i32, @intCast(self.ply));
         var raw_eval = best_score;
         const entry = self.ttable.get(pos.hash);
@@ -1326,6 +1393,7 @@ pub const Searcher = struct {
             }
         }
 
+        // Q3. Check the TT bound and recover the hash move.
         var hashmove = types.Move.empty();
         var best_move = types.Move.empty();
 
@@ -1339,6 +1407,7 @@ pub const Searcher = struct {
             }
         }
 
+        // Q4. Generate moves if Q1 did not already do so.
         if (contempt == 0) {
             if (in_check) {
                 pos.generate_legal_moves(color, &movelist);
@@ -1356,6 +1425,7 @@ pub const Searcher = struct {
         picker.context.set(self, pos, hashmove, &check_squares, exchange_margin, false);
         picker.init(&movelist);
 
+        // Q5. Search all evasions in check and filter losing captures otherwise.
         while (picker.next()) |move| {
             const is_capture = move.is_capture();
 
@@ -1412,6 +1482,7 @@ pub const Searcher = struct {
         return best_score;
     }
 
+    // Stopping and node accounting
     inline fn stop_requested(self: *Searcher) bool {
         if (@atomicLoad(bool, &self.shared.stop, .monotonic)) return true;
         if (platform.host_stop_requested()) {
@@ -1478,6 +1549,7 @@ pub const Searcher = struct {
         return !self.force_thinking and !self.is_pondering();
     }
 
+    // Draws and transposition table scores
     inline fn contempt_score(self: *Searcher) i32 {
         return if (self.ply % 2 == 0) -contempt else contempt;
     }
@@ -1587,6 +1659,7 @@ pub const Searcher = struct {
         });
     }
 
+    // Evaluation and move histories
     inline fn pawn_correction_entry(self: *Searcher, pos: *const position.Position, comptime color: types.Color) *i16 {
         return &self.pawn_correction[@backingInt(color)][@as(usize, @intCast(pos.pawn_hash % CORRHIST_SIZE))];
     }
@@ -1698,6 +1771,7 @@ pub const Searcher = struct {
         return &self.capture_history[pos.mailbox[move.from].pure_index()][move.to][victim_type.index()];
     }
 
+    // Extensions and reductions
     /// By how many plies a move is extended whose alternatives all stay below the singular window by `shortfall`. More than
     /// one ply makes the line longer than planned, so a line that has reached the depth of the iteration gets one at most.
     pub fn singular_extension(self: *const Searcher, shortfall: i32, is_capture: bool) i32 {
@@ -1718,6 +1792,7 @@ pub const Searcher = struct {
         return depth;
     }
 
+    // Root lines and reporting
     pub fn improves_on_the_previous_best(self: *const Searcher) bool {
         const score_to_match = self.previous_best_score orelse return false;
         return self.root_improved and self.root_improvement.score >= score_to_match and !self.exact_scores_only;
@@ -1820,6 +1895,7 @@ pub const Searcher = struct {
         return types.Move.empty();
     }
 
+    // Root move restrictions and tablebases
     fn probe_root_tablebase(self: *Searcher, pos: *position.Position) void {
         self.syzygy_root_active = false;
         if (syzygy.active() and syzygy.no_castling_rights(pos) and
@@ -1915,6 +1991,7 @@ pub const Searcher = struct {
         return false;
     }
 
+    // Helper threads
     pub fn helpers(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, depth: usize, alpha: i32, beta: i32) void {
         for (0..active_helpers) |i| {
             const h = helper(i);
@@ -1978,6 +2055,8 @@ pub const Searcher = struct {
     }
 };
 
+// Search bounds and move pruning
+
 const FARTHEST_WINDOW_EDGE: i32 = 5000;
 
 /// An edge of the aspiration window beyond every evaluation, or one that a decided score has passed, is opened at once.
@@ -2037,6 +2116,8 @@ pub fn only_captures(moves: []const types.Move) bool {
     return true;
 }
 
+// History updates
+
 pub const CORRHIST_SIZE: usize = 16384;
 pub const CORRHIST_GRAIN: i32 = 256;
 pub const CORRHIST_LIMIT: i32 = 32 * CORRHIST_GRAIN;
@@ -2083,6 +2164,8 @@ comptime {
     const greatest_bonus = @max(greatest_quiet_bonus, parameters.limits_of("CaptureBonusMax").greatest, parameters.limits_of("EvalSwingMax").greatest);
     if (greatest_bonus > parameters.limits_of("HistoryGravityMax").least) @compileError("a history bonus can exceed the limit of the histories, which would make them oscillate");
 }
+
+// Score conversion and UCI output
 
 const InfoStats = struct {
     nodes: u64,

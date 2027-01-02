@@ -1,5 +1,25 @@
 # Search notes
 
+## Tracing one search
+
+Start in [search.zig](../src/engine/search.zig). The main functions appear in call order.
+
+1. In `iterative_deepening_mode`, follow one depth through the inner MultiPV loop.
+   Each completed line excludes its first move from the next search at that depth.
+2. In `search_root_line`, follow one aspiration attempt. A score outside the
+   window causes a retry. A stop returns `null` to the iteration loop.
+3. In `negamax`, steps 1–5 can finish a node before the main move loop.
+   To follow a specific move, start at step 7. The picker index counts skipped
+   moves too. The first move actually searched on the PV gets the full window.
+4. For a late move, compare `new_depth` with `rd` at step 7f. The child reads
+   the reduction in step 4 and may adjust its depth. Back in the parent,
+   step 7g decides whether to search again. Step 7h restores the position.
+5. At depth zero, `negamax` enters `quiesce` directly. Recursive quiescence
+   calls go through `quiescence_search` to repeat the entry checks.
+6. On return, steps 8–10 update histories, apply score bounds and handle the
+   transposition table. Between iterations, [time_management.zig](../src/engine/time_management.zig)
+   estimates the time needed for another depth.
+
 ## Score ranges
 
 - A mate found at ply `p` scores `MateScore - p`, and every score within
