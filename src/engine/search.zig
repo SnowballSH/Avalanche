@@ -53,145 +53,11 @@ pub const LIVE_INFO_DELAY_MS: u64 = 3000;
 
 pub const ScoreBound = enum { exact, lower, upper };
 
-const InfoStats = struct {
-    nodes: u64,
-    nps: u64,
-    hashfull: u64,
-    tbhits: u64,
-    time_ms: u64,
-};
-
-inline fn mate_distance(score: i32) i32 {
-    return @divTrunc(hce.MateScore - @as(i32, @intCast(@abs(score))) + 1, 2);
-}
-
 pub const TB_UCI_SCORE: i32 = 50000;
 pub const TB_WIN_SCORE: i32 = hce.MateScore - hce.MaxMate - MAX_PLY;
 const TB_SCORE_FLOOR: i32 = TB_WIN_SCORE - 2 * MAX_PLY;
 const SCORE_PLY_ADJ: i32 = TB_WIN_SCORE - MAX_PLY;
 const STORED_DRAW_SCORE: i32 = 0;
-
-fn is_tablebase_or_mate(score: i32) bool {
-    return @abs(score) >= TB_SCORE_FLOOR;
-}
-
-pub fn uci_centipawns(score: i32) i32 {
-    if (!is_tablebase_or_mate(score)) return wdl_model.normalized(score);
-    const plies_to_win = TB_WIN_SCORE - @as(i32, @intCast(@abs(score)));
-    return if (score > 0) TB_UCI_SCORE - plies_to_win else plies_to_win - TB_UCI_SCORE;
-}
-
-fn shown_score(pos: *const position.Position, score: i32) i32 {
-    if (wdl_model.SCORE_UNITS == .search or is_tablebase_or_mate(score)) return score;
-    return std.math.clamp(hce.in_win_rate_model_units(pos, score), 1 - TB_SCORE_FLOOR, TB_SCORE_FLOOR - 1);
-}
-
-fn print_line(w: *std.Io.Writer, pos: *const position.Position, line: *const RootLine, multipv: usize, bound: ScoreBound, stats: InfoStats) void {
-    const score = shown_score(pos, line.score);
-    w.print("info depth {} seldepth {} multipv {} score ", .{ line.depth, line.seldepth, multipv }) catch {};
-    if (hce.is_near_mate(score)) {
-        w.print("mate {}", .{mate_distance(score) * @as(i32, if (score > 0) 1 else -1)}) catch {};
-    } else {
-        w.print("cp {}", .{uci_centipawns(score)}) catch {};
-    }
-    if (wdl_model.show_wdl) {
-        const p = if (is_tablebase_or_mate(score))
-            wdl_model.decisive(score)
-        else
-            wdl_model.predict(score, pos.absolute_ply());
-        w.print(" wdl {} {} {}", .{ p.win, p.draw, p.loss }) catch {};
-    }
-    switch (bound) {
-        .exact => {},
-        .lower => w.writeAll(" lowerbound") catch {},
-        .upper => w.writeAll(" upperbound") catch {},
-    }
-    w.print(" nodes {} nps {} hashfull {} tbhits {} time {} pv", .{ stats.nodes, stats.nps, stats.hashfull, stats.tbhits, stats.time_ms }) catch {};
-    for (line.pv[0..line.pv_len]) |move| {
-        w.writeByte(' ') catch {};
-        move.uci_print(w, pos.chess960_notation());
-    }
-    w.writeAll(LINE_ENDING) catch {};
-    w.flush() catch {};
-}
-
-pub const CORRHIST_SIZE: usize = 16384;
-pub const CORRHIST_GRAIN: i32 = 256;
-pub const CORRHIST_LIMIT: i32 = 32 * CORRHIST_GRAIN;
-const CORRHIST_MAX_BONUS: i32 = CORRHIST_LIMIT / 4;
-const CORRHIST_WEIGHT_SCALE: i32 = 8;
-const PAWN_CORRHIST_WEIGHT: i32 = 8;
-const NONPAWN_CORRHIST_WEIGHT: i32 = 6;
-
-pub fn weighted_correction(pawn: i32, nonpawn_white: i32, nonpawn_black: i32) i32 {
-    return @divTrunc(PAWN_CORRHIST_WEIGHT * pawn + NONPAWN_CORRHIST_WEIGHT * (nonpawn_white + nonpawn_black), CORRHIST_GRAIN * CORRHIST_WEIGHT_SCALE);
-}
-
-pub fn update_correction(entry: *i16, best_score: i32, static_eval: i32, depth: usize) void {
-    const diff = std.math.clamp(best_score - static_eval, -CORRHIST_LIMIT, CORRHIST_LIMIT);
-    const bonus = std.math.clamp(diff * @as(i32, @intCast(depth)), -CORRHIST_MAX_BONUS, CORRHIST_MAX_BONUS);
-    const value: i32 = entry.*;
-    entry.* = @intCast(value + bonus - @divTrunc(value * @as(i32, @intCast(@abs(bonus))), CORRHIST_LIMIT));
-}
-
-const FARTHEST_WINDOW_EDGE: i32 = 5000;
-
-/// An edge of the aspiration window beyond every evaluation, or one that a decided score has passed, is opened at once.
-fn widened_edge(edge: i32, score: i32, open: i32) i32 {
-    return if (is_tablebase_or_mate(score) or @abs(edge) > FARTHEST_WINDOW_EDGE) open else edge;
-}
-
-/// What a node returns that the static evaluation alone puts above beta: halfway, for the evaluation was not searched.
-/// See docs/SEARCH.md, "Score of a static fail high".
-pub inline fn static_fail_high(beta: i32, eval: i32) i32 {
-    if (is_tablebase_or_mate(beta) or is_tablebase_or_mate(eval)) return beta;
-    return @divTrunc(beta + eval, 2);
-}
-
-/// Whether a table score with this bound says more about a position than its static evaluation does.
-pub inline fn bounds_eval(flag: tt.Bound, table_score: i32, eval: i32) bool {
-    if (@abs(table_score) >= SCORE_PLY_ADJ) return false;
-    return switch (flag) {
-        .Exact => true,
-        .Lower => table_score > eval,
-        .Upper => table_score < eval,
-        else => false,
-    };
-}
-
-pub inline fn is_prunable_quiet(move: types.Move, killers: [2]types.Move) bool {
-    return !move.is_capture() and !move.is_promotion() and
-        move.to_u16() != killers[0].to_u16() and move.to_u16() != killers[1].to_u16();
-}
-
-pub inline fn attacks_king(check_squares: *const position.Position.CheckSquares, piece: types.Piece, move: types.Move) bool {
-    return (check_squares[piece.piece_type().index()] >> move.to) & 1 != 0;
-}
-
-/// Which moves a node leaves out once its pruning has given up on late quiet moves.
-pub const LateQuiets = struct {
-    killers: [2]types.Move,
-    check_squares: *const position.Position.CheckSquares,
-    mailbox: *const [types.N_SQUARES]types.Piece,
-
-    pub inline fn skips(self: LateQuiets, move: types.Move) bool {
-        return is_prunable_quiet(move, self.killers) and !attacks_king(self.check_squares, self.mailbox[move.from], move);
-    }
-
-    pub fn skips_all(self: LateQuiets, moves: []const types.Move) bool {
-        for (moves) |move| {
-            if (!self.skips(move)) return false;
-        }
-        return true;
-    }
-};
-
-pub fn only_captures(moves: []const types.Move) bool {
-    for (moves) |move| {
-        if (!move.is_capture()) return false;
-    }
-    return true;
-}
 
 comptime {
     if (hce.MaxMate < 2 * @as(i32, MAX_PLY)) {
@@ -314,34 +180,6 @@ fn zero_or_halve(comptime Entry: type, table: anytype, comptime zero: bool) void
 /// Indexed by whether the opponent attacks the origin square, the origin, whether it attacks the target square, and the target.
 pub const QuietHistory = [2][64][2][64]i16;
 
-pub inline fn quiet_history_entry(history: anytype, threatened: types.Bitboard, move: types.Move) @TypeOf(&history[0][0][0][0]) {
-    const from_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.from)));
-    const to_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.to)));
-    return &history[from_threatened][move.from][to_threatened][move.to];
-}
-
-inline fn percent_of(value: i32, percentage: i32) i32 {
-    return @divTrunc(value * percentage, 100);
-}
-
-/// Moves an entry towards `HistoryGravityMax` or its negative. It stays between them as long as no bonus exceeds that limit.
-inline fn add_with_gravity(entry: *i16, bonus: i32) void {
-    entry.* += @intCast(bonus - @divTrunc(@as(i32, entry.*) * @as(i32, @intCast(@abs(bonus))), parameters.HistoryGravityMax));
-}
-
-comptime {
-    const greatest_percent = @max(
-        100,
-        parameters.limits_of("MainHistoryPercent").greatest,
-        parameters.limits_of("PawnHistoryPercent").greatest,
-        parameters.limits_of("UnansweredMainPercent").greatest,
-        parameters.limits_of("UnansweredPawnPercent").greatest,
-    );
-    const greatest_quiet_bonus = percent_of(percent_of(parameters.limits_of("QuietBonusMax").greatest, @max(100, parameters.limits_of("QuietMalusPercent").greatest)), greatest_percent);
-    const greatest_bonus = @max(greatest_quiet_bonus, parameters.limits_of("CaptureBonusMax").greatest, parameters.limits_of("EvalSwingMax").greatest);
-    if (greatest_bonus > parameters.limits_of("HistoryGravityMax").least) @compileError("a history bonus can exceed the limit of the histories, which would make them oscillate");
-}
-
 pub const Searcher = struct {
     shared: CrossThreadState align(std.atomic.cache_line) = .{},
 
@@ -451,162 +289,6 @@ pub const Searcher = struct {
         platform.allocator.destroy(self.root_board);
     }
 
-    inline fn pack_static_eval(value: i32) i16 {
-        return @as(i16, @intCast(@min(@as(i32, 32767), @max(@as(i32, tt.EVAL_NONE) + 1, value))));
-    }
-
-    inline fn pawn_correction_entry(self: *Searcher, pos: *const position.Position, comptime color: types.Color) *i16 {
-        return &self.pawn_correction[@backingInt(color)][@as(usize, @intCast(pos.pawn_hash % CORRHIST_SIZE))];
-    }
-
-    inline fn nonpawn_correction_entry(self: *Searcher, pos: *const position.Position, comptime color: types.Color, comptime key_color: types.Color) *i16 {
-        return &self.nonpawn_correction[@backingInt(color)][@backingInt(key_color)][@as(usize, @intCast(pos.nonpawn_hash[@backingInt(key_color)] % CORRHIST_SIZE))];
-    }
-
-    inline fn prefetch_child(self: *const Searcher, pos: *const position.Position, move: types.Move) void {
-        const key = pos.prefetch_key_after(move);
-        self.ttable.prefetch(key);
-        pos.evaluator.nnue_evaluator.prefetch_evaluation(key);
-    }
-
-    inline fn prefetch_corrections(self: *Searcher, pos: *const position.Position, comptime color: types.Color) void {
-        @prefetch(self.pawn_correction_entry(pos, color), .{});
-        @prefetch(self.nonpawn_correction_entry(pos, color, .White), .{});
-        @prefetch(self.nonpawn_correction_entry(pos, color, .Black), .{});
-    }
-
-    inline fn corrected_eval(self: *Searcher, pos: *const position.Position, comptime color: types.Color, raw_eval: i32) i32 {
-        const correction = weighted_correction(
-            self.pawn_correction_entry(pos, color).*,
-            self.nonpawn_correction_entry(pos, color, .White).*,
-            self.nonpawn_correction_entry(pos, color, .Black).*,
-        );
-        return std.math.clamp(raw_eval + correction, -SCORE_PLY_ADJ + 1, SCORE_PLY_ADJ - 1);
-    }
-
-    inline fn continuation_history(self: *const Searcher, ply: u32, piece: types.Piece, move: types.Move, comptime plies_ago: u32) i32 {
-        if (ply < plies_ago + 1) return 0;
-        const prev = self.move_history[ply - plies_ago - 1];
-        if (prev.to_u16() == 0) return 0;
-        return self.move_histories.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
-    }
-
-    inline fn pawn_slot(pos: *const position.Position) u16 {
-        return @intCast(pos.pawn_hash % PAWN_HISTORY_SIZE);
-    }
-
-    pub inline fn pawn_history_of(self: *Searcher, pos: *const position.Position) *PieceToHistory {
-        return &self.move_histories.by_pawns[pawn_slot(pos)];
-    }
-
-    inline fn quiet_history(self: *Searcher, color: types.Color, threatened: types.Bitboard, move: types.Move) *i16 {
-        return quiet_history_entry(&self.move_histories.main[@backingInt(color)], threatened, move);
-    }
-
-    /// The opponent's quiet move is judged by what it did to the static evaluation, whatever the search of this node finds.
-    pub fn credit_eval_swing(self: *Searcher, mover: types.Color, static_eval: i32) void {
-        const move_ply = self.ply - 1;
-        const move = self.move_history[move_ply];
-        const eval_before = self.eval_history[move_ply];
-        const was_in_check = eval_before <= -hce.MateScore + MAX_PLY;
-        if (move.to_u16() == 0 or move.is_capture() or move.is_promotion() or was_in_check) return;
-
-        const mover_loss = static_eval + eval_before;
-        const bonus = std.math.clamp(parameters.EvalSwingOffset - parameters.EvalSwingMultiplier * mover_loss, -parameters.EvalSwingMax, parameters.EvalSwingMax);
-        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), bonus);
-    }
-
-    fn capture_bonus(lesson_depth: i32) i32 {
-        return std.math.clamp(lesson_depth * parameters.CaptureBonusMultiplier - parameters.CaptureBonusOffset, 0, parameters.CaptureBonusMax);
-    }
-
-    fn quiet_bonus(lesson_depth: i32) i32 {
-        return std.math.clamp(lesson_depth * parameters.QuietBonusMultiplier - parameters.QuietBonusOffset, 0, parameters.QuietBonusMax);
-    }
-
-    /// A quiet move refuted this node: it gains in every quiet history, and those tried before it lose.
-    pub fn credit_quiets(self: *Searcher, pos: *const position.Position, color: types.Color, threatened: types.Bitboard, tried: []const types.Move, best_move: types.Move, bonus: i32, with_continuation: bool) void {
-        const pawn_history = self.pawn_history_of(pos);
-        const malus = percent_of(-bonus, parameters.QuietMalusPercent);
-        for (tried) |move| {
-            const credit = if (move.to_u16() == best_move.to_u16()) bonus else malus;
-            const piece = pos.mailbox[move.from].pure_index();
-            add_with_gravity(self.quiet_history(color, threatened, move), percent_of(credit, parameters.MainHistoryPercent));
-            add_with_gravity(&pawn_history[piece][move.to], percent_of(credit, parameters.PawnHistoryPercent));
-            if (with_continuation) self.credit_continuations(self.ply, piece, move, credit);
-        }
-    }
-
-    /// The opponent's quiet move has no answer that reaches alpha. The bonus is what this node's own best move would have had.
-    pub fn credit_unanswered_move(self: *Searcher, mover: types.Color, bonus: i32) void {
-        const move_ply = self.ply - 1;
-        const move = self.move_history[move_ply];
-        if (move.to_u16() == 0 or move.is_capture() or move.is_promotion()) return;
-
-        const piece = self.moved_piece_history[move_ply].pure_index();
-        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), percent_of(bonus, parameters.UnansweredMainPercent));
-        add_with_gravity(&self.move_histories.by_pawns[self.pawn_slot_history[move_ply]][piece][move.to], percent_of(bonus, parameters.UnansweredPawnPercent));
-        self.credit_continuations(move_ply, piece, move, bonus);
-    }
-
-    /// Credits a quiet move made or tried at `ply` in the continuation histories of the moves before it.
-    fn credit_continuations(self: *Searcher, ply: u32, piece: usize, move: types.Move, bonus: i32) void {
-        for (CONTINUATION_PLIES_AGO) |plies_ago| {
-            if (ply < plies_ago + 1) break;
-            const earlier_ply = ply - plies_ago - 1;
-            const earlier = self.move_history[earlier_ply];
-            if (earlier.to_u16() == 0) continue;
-            add_with_gravity(&self.move_histories.continuation[self.moved_piece_history[earlier_ply].pure_index()][earlier.to][piece][move.to], bonus);
-        }
-    }
-
-    /// By how many plies a move is extended whose alternatives all stay below the singular window by `shortfall`. More than
-    /// one ply makes the line longer than planned, so a line that has reached the depth of the iteration gets one at most.
-    pub fn singular_extension(self: *const Searcher, shortfall: i32, is_capture: bool) i32 {
-        if (self.ply >= self.iteration_depth or shortfall <= parameters.SEDoubleMargin) return 1;
-        return if (!is_capture and shortfall > parameters.SETripleMargin) 3 else 2;
-    }
-
-    /// A late move was searched at reduced depth on the assumption that it is bad for its side. The static evaluation
-    /// after it, compared with the one before, says whether that was right.
-    pub fn depth_in_hindsight(self: *Searcher, depth: usize, static_eval: i32, in_check: bool) usize {
-        const reduction = self.reduction_history[self.ply];
-        // The searches a node starts at its own ply are not the reduced one.
-        self.reduction_history[self.ply] = 0;
-        if (in_check or reduction < 2) return depth;
-        const mover_loss = static_eval + self.eval_history[self.ply - 1];
-        if (reduction >= 3 and mover_loss <= 0) return depth + 1;
-        if (depth >= 2 and mover_loss > parameters.HindsightMargin) return depth - 1;
-        return depth;
-    }
-
-    pub inline fn capture_history_entry(self: *Searcher, pos: *const position.Position, move: types.Move) *i16 {
-        const victim = pos.mailbox[move.to];
-        const victim_type = if (victim == types.Piece.NO_PIECE) types.PieceType.Pawn else victim.piece_type();
-        return &self.capture_history[pos.mailbox[move.from].pure_index()][move.to][victim_type.index()];
-    }
-
-    inline fn qsearch_store(self: *Searcher, pos: *position.Position, score: i32, static_eval_val: i32, move: types.Move, flag: tt.Bound) void {
-        if (self.tt_store_is_ambiguous(score, flag)) return;
-
-        var stored = score;
-        if (stored > SCORE_PLY_ADJ and stored <= hce.MateScore) {
-            stored += @as(i32, @intCast(self.ply));
-        } else if (stored < -SCORE_PLY_ADJ and stored >= -hce.MateScore) {
-            stored -= @as(i32, @intCast(self.ply));
-        }
-        self.ttable.set(pos.hash, tt.Item{
-            .score = stored,
-            .static_eval = pack_static_eval(static_eval_val),
-            .bestmove = move,
-            .flag = flag,
-            .depth = 0,
-            .was_pv = 0,
-            .key = @as(u32, @truncate(pos.hash)),
-            .age = self.ttable.age,
-        });
-    }
-
     pub fn reset_heuristics(self: *Searcher, comptime total_reset: bool) void {
         self.nmp_min_ply = 0;
 
@@ -637,99 +319,6 @@ pub const Searcher = struct {
         self.age_pending = false;
         self.has_searched = false;
         self.reset_heuristics(true);
-    }
-
-    inline fn stop_requested(self: *Searcher) bool {
-        if (@atomicLoad(bool, &self.shared.stop, .monotonic)) return true;
-        if (platform.host_stop_requested()) {
-            @atomicStore(bool, &self.shared.stop, true, .monotonic);
-            return true;
-        }
-        return false;
-    }
-
-    inline fn must_unwind(self: *Searcher) bool {
-        if (self.max_nodes) |limit| {
-            if (self.shared.nodes >= limit) return true;
-        }
-        if (self.shared.nodes % STOP_CHECK_INTERVAL != 0) return false;
-        if (self.shared.nodes % LIMIT_CHECK_INTERVAL != 0) return @atomicLoad(bool, &self.shared.stop, .monotonic);
-        return self.stop_requested() or self.hard_limit_reached();
-    }
-
-    inline fn record_node(self: *Searcher) void {
-        platform.atomic_store(u64, &self.shared.nodes, self.shared.nodes + 1, .monotonic);
-    }
-
-    pub inline fn total_nodes(self: *const Searcher) u64 {
-        var total = self.shared.nodes;
-        if (self.thread_id == 0) {
-            for (0..active_helpers) |i| total += platform.atomic_load(u64, &helper(i).shared.nodes, .monotonic);
-        }
-        return total;
-    }
-
-    pub inline fn hard_limit_reached(self: *Searcher) bool {
-        if (self.thread_id != 0) return false;
-        if (self.max_nodes) |limit| {
-            if (self.total_nodes() >= limit) return true;
-        }
-        return self.uses_clock() and self.max_millis > 0 and self.timer.read() / std.time.ns_per_ms >= self.max_millis;
-    }
-
-    inline fn soft_limit_reached(self: *Searcher, factor: f32) bool {
-        if (self.thread_id != 0) return false;
-        if (self.iteration_depth <= self.min_depth) return false;
-        if (self.soft_max_nodes) |limit| {
-            if (self.total_nodes() >= limit) return true;
-        }
-        return self.uses_clock() and self.timer.read() / std.time.ns_per_ms >= @min(self.max_millis, @as(u64, @intFromFloat(@floor(@as(f32, @floatFromInt(self.ideal_time)) * factor))));
-    }
-
-    inline fn contempt_score(self: *Searcher) i32 {
-        return if (self.ply % 2 == 0) -contempt else contempt;
-    }
-
-    inline fn tt_score(self: *Searcher, eval: i32, flag: tt.Bound) i32 {
-        if (contempt != 0 and flag == tt.Bound.Exact and eval == STORED_DRAW_SCORE) {
-            return self.contempt_score();
-        }
-        return eval;
-    }
-
-    /// The score of a table entry as seen from the current ply.
-    inline fn table_score(self: *Searcher, entry: tt.Item) i32 {
-        const ply: i32 = @intCast(self.ply);
-        const score = if (entry.score > SCORE_PLY_ADJ and entry.score <= hce.MateScore)
-            entry.score - ply
-        else if (entry.score < -SCORE_PLY_ADJ and entry.score >= -hce.MateScore)
-            entry.score + ply
-        else
-            entry.score;
-        return self.tt_score(score, entry.flag);
-    }
-
-    inline fn tt_store_is_ambiguous(self: *Searcher, score: i32, flag: tt.Bound) bool {
-        return contempt != 0 and
-            (score == self.contempt_score() or (flag == tt.Bound.Exact and score == STORED_DRAW_SCORE));
-    }
-
-    inline fn draw_score(self: *Searcher, pos: *position.Position, comptime color: types.Color, in_check: bool, threefold: bool) ?i32 {
-        if (!self.is_draw(pos, threefold)) return null;
-        return self.drawn_position_score(pos, color, in_check);
-    }
-
-    fn drawn_position_score(self: *Searcher, pos: *position.Position, comptime color: types.Color, in_check: bool) i32 {
-        @branchHint(.cold);
-        if (in_check) {
-            var moves: types.MoveList = .{};
-            pos.generate_legal_moves(color, &moves);
-            if (moves.len == 0) {
-                return -hce.MateScore + @as(i32, @intCast(self.ply));
-            }
-        }
-
-        return self.contempt_score();
     }
 
     pub fn iterative_deepening(self: *Searcher, pos: *position.Position, comptime color: types.Color, max_depth: ?u8) i32 {
@@ -949,16 +538,6 @@ pub const Searcher = struct {
         return score;
     }
 
-    pub fn improves_on_the_previous_best(self: *const Searcher) bool {
-        const score_to_match = self.previous_best_score orelse return false;
-        return self.root_improved and self.root_improvement.score >= score_to_match and !self.exact_scores_only;
-    }
-
-    pub fn withdraw_root_improvement(self: *Searcher) void {
-        self.root_improved = false;
-        self.previous_best_score = null;
-    }
-
     fn search_root_line(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, tdepth: usize, previous_score: i32) ?i32 {
         self.ply = 0;
         self.seldepth = 0;
@@ -1021,312 +600,6 @@ pub const Searcher = struct {
 
             delta += @max(@divTrunc(delta * parameters.AspirationDeltaPercent, 100), 1);
         }
-    }
-
-    fn record_line(self: *Searcher, index: usize, score: i32, depth: usize) void {
-        self.capture_root_line(&self.lines[index], score, depth);
-        self.line_count = @max(self.line_count, index + 1);
-    }
-
-    fn capture_root_line(self: *const Searcher, line: *RootLine, score: i32, depth: usize) void {
-        line.score = score;
-        line.depth = depth;
-        line.seldepth = self.seldepth;
-        if (self.pv_size[0] > 0 and self.pv[0][0].to_u16() == self.best_move.to_u16()) {
-            line.pv_len = self.pv_size[0];
-            @memcpy(line.pv[0..line.pv_len], self.pv[0][0..line.pv_len]);
-        } else {
-            line.pv_len = 1;
-            line.pv[0] = self.best_move;
-        }
-    }
-
-    fn collect_stats(self: *Searcher) InfoStats {
-        const nodes = self.total_nodes();
-        var tbhits: u64 = self.shared.tbhits;
-        for (0..active_helpers) |i| tbhits += platform.atomic_load(u64, &helper(i).shared.tbhits, .monotonic);
-        const elapsed_ms = self.timer.read() / std.time.ns_per_ms;
-        return .{
-            .nodes = nodes,
-            .nps = nodes * 1000 / @max(@as(u64, 1), elapsed_ms),
-            .hashfull = self.ttable.hashfull(),
-            .tbhits = tbhits,
-            .time_ms = elapsed_ms,
-        };
-    }
-
-    fn report_iteration(self: *const Searcher, w: *std.Io.Writer, pos: *const position.Position, bound: ScoreBound, stats: InfoStats) void {
-        for (self.lines[0..@min(self.line_count, self.multi_pv)], 1..) |*line, multipv| {
-            print_line(w, pos, line, multipv, bound, stats);
-        }
-    }
-
-    inline fn reports_live_info(self: *const Searcher) bool {
-        return self.thread_id == 0 and !self.silent_output and
-            self.timer.read() / std.time.ns_per_ms >= LIVE_INFO_DELAY_MS;
-    }
-
-    fn report_aspiration_failure(self: *Searcher, pos: *const position.Position, score: i32, depth: usize, bound: ScoreBound) void {
-        if (self.root_excluded_count > 0 or self.multi_pv > 1 or self.strength.is_limited() or !self.reports_live_info()) return;
-        const w = self.info_out orelse return;
-        var line: RootLine = .{};
-        self.capture_root_line(&line, score, depth);
-        print_line(w, pos, &line, 1, bound, self.collect_stats());
-    }
-
-    fn report_current_move(self: *const Searcher, pos: *const position.Position, move: types.Move, number: usize, depth: usize) void {
-        const w = self.info_out orelse return;
-        w.print("info depth {} currmove ", .{depth}) catch {};
-        move.uci_print(w, pos.chess960_notation());
-        w.print(" currmovenumber {}" ++ LINE_ENDING, .{number + self.root_excluded_count}) catch {};
-        w.flush() catch {};
-    }
-
-    fn sort_lines(self: *Searcher) void {
-        std.sort.insertion(RootLine, self.lines[0..self.line_count], {}, RootLine.better_than);
-    }
-
-    fn pick_weakened_line(self: *Searcher) usize {
-        const count = @min(self.line_count, self.strength.candidate_count());
-        var scores: [MAX_MOVES]i32 = undefined;
-        for (self.lines[0..count], scores[0..count]) |line, *s| s.* = line.score;
-        if (!self.rng_seeded) {
-            const seed: u96 = @bitCast(self.timer.start_ns);
-            self.rng = std.Random.DefaultPrng.init(@truncate(seed));
-            self.rng_seeded = true;
-        }
-        return self.strength.pick(scores[0..count], self.rng.random());
-    }
-
-    fn find_ponder_move(self: *Searcher, pos: *position.Position, comptime color: types.Color, bm: types.Move, line: ?*const RootLine) types.Move {
-        if (line) |l| {
-            if (l.pv_len >= 2 and l.pv[0].to_u16() == bm.to_u16()) return l.pv[1];
-        }
-        if (bm.to_u16() == 0) return types.Move.empty();
-
-        pos.play_move(color, bm);
-        defer pos.undo_move(color, bm);
-        const entry = self.ttable.get(pos.hash) orelse return types.Move.empty();
-        var replies: types.MoveList = .{};
-        pos.generate_legal_moves(comptime color.invert(), &replies);
-        for (replies.items()) |reply| {
-            if (reply.to_u16() == entry.bestmove.to_u16()) return reply;
-        }
-        return types.Move.empty();
-    }
-
-    fn wait_for_release(self: *Searcher) void {
-        while (!self.stop_requested() and (self.infinite or self.is_pondering())) {
-            platform.sleep_ms(1);
-        }
-    }
-
-    pub inline fn is_pondering(self: *Searcher) bool {
-        if (platform.host_ponderhit_requested()) self.ponderhit();
-        return @atomicLoad(bool, &self.shared.pondering, .acquire);
-    }
-
-    pub fn ponderhit(self: *Searcher) void {
-        @atomicStore(bool, &self.shared.pondering, false, .release);
-    }
-
-    inline fn uses_clock(self: *Searcher) bool {
-        return !self.force_thinking and !self.is_pondering();
-    }
-
-    fn probe_root_tablebase(self: *Searcher, pos: *position.Position) void {
-        self.syzygy_root_active = false;
-        if (syzygy.active() and syzygy.no_castling_rights(pos) and
-            syzygy.piece_count(pos) <= syzygy.max_pieces())
-        {
-            const repeated = self.count_repetitions(pos) > 1;
-            if (syzygy.probe_root(pos, repeated)) |rr| {
-                if (rr.count > 0) {
-                    self.shared.tbhits += 1;
-                    self.syzygy_root = rr;
-                    self.syzygy_root_active = true;
-                }
-            }
-        }
-    }
-
-    fn build_root_moves(self: *Searcher, pos: *position.Position, comptime color: types.Color) void {
-        var legal: types.MoveList = .{};
-        pos.generate_legal_moves(color, &legal);
-        const legal_count = legal.len;
-
-        if (self.search_move_count > 0) {
-            keep_moves(&legal, self.search_moves[0..self.search_move_count]);
-        }
-        if (self.syzygy_root_active) {
-            self.filter_tb_optimal(&legal);
-        }
-        @memcpy(self.root_moves[0..legal.len], legal.items());
-        self.root_move_count = legal.len;
-        self.root_restricted = self.root_move_count < legal_count;
-    }
-
-    fn keep_moves(list: *types.MoveList, allowed: []const types.Move) void {
-        const moves = list.mutable_items();
-        var kept: usize = 0;
-        for (moves) |m| {
-            if (contains_move(allowed, m)) {
-                moves[kept] = m;
-                kept += 1;
-            }
-        }
-        if (kept > 0) list.truncate(kept);
-    }
-
-    inline fn contains_move(moves: []const types.Move, move: types.Move) bool {
-        for (moves) |m| {
-            if (m.to_u16() == move.to_u16()) return true;
-        }
-        return false;
-    }
-
-    inline fn is_root_excluded(self: *const Searcher, move: types.Move) bool {
-        return contains_move(self.root_excluded[0..self.root_excluded_count], move);
-    }
-
-    fn filter_root_moves(self: *Searcher, list: *types.MoveList) void {
-        const moves = list.mutable_items();
-        var kept: usize = 0;
-        for (moves) |m| {
-            if (self.root_restricted and !contains_move(self.root_moves[0..self.root_move_count], m)) continue;
-            if (self.is_root_excluded(m)) continue;
-            moves[kept] = m;
-            kept += 1;
-        }
-        list.truncate(kept);
-    }
-
-    pub fn is_draw(self: *Searcher, pos: *position.Position, threefold: bool) bool {
-        const fifty = pos.history[pos.game_ply].fifty;
-        if (fifty >= 100 or hce.is_material_draw(pos)) {
-            return true;
-        }
-        return has_earlier_occurrences(self.hash_history.items, pos.hash, fifty, if (threefold) 2 else 1);
-    }
-
-    pub fn has_earlier_occurrences(keys: []const u64, key: u64, fifty: u16, needed: u8) bool {
-        std.debug.assert(needed > 0);
-        if (keys.len < 3) {
-            return false;
-        }
-
-        const oldest = (keys.len - 3) -| (@as(usize, fifty) + 1);
-        var missing = needed;
-        var index = keys.len - 3;
-        while (true) : (index -= 2) {
-            if (keys[index] == key) {
-                missing -= 1;
-                if (missing == 0) {
-                    return true;
-                }
-            }
-            if (index < oldest + 2) {
-                return false;
-            }
-        }
-    }
-
-    fn count_repetitions(self: *Searcher, pos: *position.Position) usize {
-        var n: usize = 0;
-        for (self.hash_history.items) |h| {
-            if (h == pos.hash) n += 1;
-        }
-        return n;
-    }
-
-    fn filter_tb_optimal(self: *Searcher, list: *types.MoveList) void {
-        const moves = list.mutable_items();
-        var kept: usize = 0;
-        for (moves) |m| {
-            if (self.root_move_is_tb_optimal(m)) {
-                moves[kept] = m;
-                kept += 1;
-            }
-        }
-        if (kept > 0) list.truncate(kept);
-    }
-
-    fn root_move_is_tb_optimal(self: *Searcher, m: types.Move) bool {
-        const promo: syzygy.PromoKind = if (!m.is_promotion()) .none else switch (m.get_flags().promote_type()) {
-            .Knight => .knight,
-            .Bishop => .bishop,
-            .Rook => .rook,
-            .Queen => .queen,
-            else => unreachable,
-        };
-        for (self.syzygy_root.moves[0..self.syzygy_root.count]) |rm| {
-            if (rm.from == m.from and rm.to == m.to and rm.promo == promo) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    pub fn helpers(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, depth: usize, alpha: i32, beta: i32) void {
-        for (0..active_helpers) |i| {
-            const h = helper(i);
-            h.copy_root_exclusions(self);
-            std.debug.assert(h.root_board.hash == pos.hash and h.hash_history.items.len == self.hash_history.items.len);
-            @atomicStore(bool, &h.shared.stop, false, .monotonic);
-            helper_pool.start_search(i, .{
-                .color = color,
-                .mode = mode,
-                .depth = if (h.thread_id % 2 == 1) depth + 1 else depth,
-                .alpha = alpha,
-                .beta = beta,
-            });
-        }
-    }
-
-    pub fn adopt_root(self: *Searcher, main: *const Searcher, pos: *const position.Position) void {
-        self.root_board.copy_game_state(pos);
-        self.root_evaluation_pending = true;
-        self.hash_history.clear();
-        self.hash_history.append_slice(main.hash_history.items) catch unreachable;
-        self.ttable = main.ttable;
-        self.root_move_count = main.root_move_count;
-        self.root_restricted = main.root_restricted;
-        @memcpy(self.root_moves[0..main.root_move_count], main.root_moves[0..main.root_move_count]);
-    }
-
-    fn copy_root_exclusions(self: *Searcher, main: *const Searcher) void {
-        self.root_excluded_count = main.root_excluded_count;
-        @memcpy(self.root_excluded[0..main.root_excluded_count], main.root_excluded[0..main.root_excluded_count]);
-    }
-
-    pub fn start_helper(self: *Searcher, color: types.Color, mode: hce.EvalMode, depth: usize, alpha: i32, beta: i32) void {
-        self.has_searched = true;
-        if (self.age_pending) {
-            self.age_pending = false;
-            self.reset_heuristics(false);
-        }
-        if (self.root_evaluation_pending) {
-            self.root_evaluation_pending = false;
-            self.root_board.rebuild_evaluation();
-        }
-        self.time_stop = false;
-        self.best_move = types.Move.empty();
-        self.timer = types.Timer.start();
-        self.force_thinking = true;
-        self.iteration_depth = depth;
-        self.ply = 0;
-        self.seldepth = 0;
-
-        switch (color) {
-            inline else => |c| switch (mode) {
-                inline else => |m| _ = self.negamax(self.root_board, c, m, depth, alpha, beta, false, NodeType.Root, false),
-            },
-        }
-    }
-
-    pub fn stop_helpers(_: *Searcher) void {
-        for (0..active_helpers) |i| @atomicStore(bool, &helper(i).shared.stop, true, .monotonic);
-        for (0..active_helpers) |i| helper_pool.worker(i).wait_idle();
     }
 
     pub fn negamax(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, initial_depth: usize, initial_alpha: i32, initial_beta: i32, is_null_or_singular: bool, comptime node: NodeType, cutnode: bool) i32 {
@@ -2138,7 +1411,734 @@ pub const Searcher = struct {
 
         return best_score;
     }
+
+    inline fn stop_requested(self: *Searcher) bool {
+        if (@atomicLoad(bool, &self.shared.stop, .monotonic)) return true;
+        if (platform.host_stop_requested()) {
+            @atomicStore(bool, &self.shared.stop, true, .monotonic);
+            return true;
+        }
+        return false;
+    }
+
+    inline fn must_unwind(self: *Searcher) bool {
+        if (self.max_nodes) |limit| {
+            if (self.shared.nodes >= limit) return true;
+        }
+        if (self.shared.nodes % STOP_CHECK_INTERVAL != 0) return false;
+        if (self.shared.nodes % LIMIT_CHECK_INTERVAL != 0) return @atomicLoad(bool, &self.shared.stop, .monotonic);
+        return self.stop_requested() or self.hard_limit_reached();
+    }
+
+    inline fn record_node(self: *Searcher) void {
+        platform.atomic_store(u64, &self.shared.nodes, self.shared.nodes + 1, .monotonic);
+    }
+
+    pub inline fn total_nodes(self: *const Searcher) u64 {
+        var total = self.shared.nodes;
+        if (self.thread_id == 0) {
+            for (0..active_helpers) |i| total += platform.atomic_load(u64, &helper(i).shared.nodes, .monotonic);
+        }
+        return total;
+    }
+
+    pub inline fn hard_limit_reached(self: *Searcher) bool {
+        if (self.thread_id != 0) return false;
+        if (self.max_nodes) |limit| {
+            if (self.total_nodes() >= limit) return true;
+        }
+        return self.uses_clock() and self.max_millis > 0 and self.timer.read() / std.time.ns_per_ms >= self.max_millis;
+    }
+
+    inline fn soft_limit_reached(self: *Searcher, factor: f32) bool {
+        if (self.thread_id != 0) return false;
+        if (self.iteration_depth <= self.min_depth) return false;
+        if (self.soft_max_nodes) |limit| {
+            if (self.total_nodes() >= limit) return true;
+        }
+        return self.uses_clock() and self.timer.read() / std.time.ns_per_ms >= @min(self.max_millis, @as(u64, @intFromFloat(@floor(@as(f32, @floatFromInt(self.ideal_time)) * factor))));
+    }
+
+    fn wait_for_release(self: *Searcher) void {
+        while (!self.stop_requested() and (self.infinite or self.is_pondering())) {
+            platform.sleep_ms(1);
+        }
+    }
+
+    pub inline fn is_pondering(self: *Searcher) bool {
+        if (platform.host_ponderhit_requested()) self.ponderhit();
+        return @atomicLoad(bool, &self.shared.pondering, .acquire);
+    }
+
+    pub fn ponderhit(self: *Searcher) void {
+        @atomicStore(bool, &self.shared.pondering, false, .release);
+    }
+
+    inline fn uses_clock(self: *Searcher) bool {
+        return !self.force_thinking and !self.is_pondering();
+    }
+
+    inline fn contempt_score(self: *Searcher) i32 {
+        return if (self.ply % 2 == 0) -contempt else contempt;
+    }
+
+    inline fn tt_score(self: *Searcher, eval: i32, flag: tt.Bound) i32 {
+        if (contempt != 0 and flag == tt.Bound.Exact and eval == STORED_DRAW_SCORE) {
+            return self.contempt_score();
+        }
+        return eval;
+    }
+
+    /// The score of a table entry as seen from the current ply.
+    inline fn table_score(self: *Searcher, entry: tt.Item) i32 {
+        const ply: i32 = @intCast(self.ply);
+        const score = if (entry.score > SCORE_PLY_ADJ and entry.score <= hce.MateScore)
+            entry.score - ply
+        else if (entry.score < -SCORE_PLY_ADJ and entry.score >= -hce.MateScore)
+            entry.score + ply
+        else
+            entry.score;
+        return self.tt_score(score, entry.flag);
+    }
+
+    inline fn tt_store_is_ambiguous(self: *Searcher, score: i32, flag: tt.Bound) bool {
+        return contempt != 0 and
+            (score == self.contempt_score() or (flag == tt.Bound.Exact and score == STORED_DRAW_SCORE));
+    }
+
+    inline fn draw_score(self: *Searcher, pos: *position.Position, comptime color: types.Color, in_check: bool, threefold: bool) ?i32 {
+        if (!self.is_draw(pos, threefold)) return null;
+        return self.drawn_position_score(pos, color, in_check);
+    }
+
+    fn drawn_position_score(self: *Searcher, pos: *position.Position, comptime color: types.Color, in_check: bool) i32 {
+        @branchHint(.cold);
+        if (in_check) {
+            var moves: types.MoveList = .{};
+            pos.generate_legal_moves(color, &moves);
+            if (moves.len == 0) {
+                return -hce.MateScore + @as(i32, @intCast(self.ply));
+            }
+        }
+
+        return self.contempt_score();
+    }
+
+    pub fn is_draw(self: *Searcher, pos: *position.Position, threefold: bool) bool {
+        const fifty = pos.history[pos.game_ply].fifty;
+        if (fifty >= 100 or hce.is_material_draw(pos)) {
+            return true;
+        }
+        return has_earlier_occurrences(self.hash_history.items, pos.hash, fifty, if (threefold) 2 else 1);
+    }
+
+    pub fn has_earlier_occurrences(keys: []const u64, key: u64, fifty: u16, needed: u8) bool {
+        std.debug.assert(needed > 0);
+        if (keys.len < 3) {
+            return false;
+        }
+
+        const oldest = (keys.len - 3) -| (@as(usize, fifty) + 1);
+        var missing = needed;
+        var index = keys.len - 3;
+        while (true) : (index -= 2) {
+            if (keys[index] == key) {
+                missing -= 1;
+                if (missing == 0) {
+                    return true;
+                }
+            }
+            if (index < oldest + 2) {
+                return false;
+            }
+        }
+    }
+
+    fn count_repetitions(self: *Searcher, pos: *position.Position) usize {
+        var n: usize = 0;
+        for (self.hash_history.items) |h| {
+            if (h == pos.hash) n += 1;
+        }
+        return n;
+    }
+
+    inline fn pack_static_eval(value: i32) i16 {
+        return @as(i16, @intCast(@min(@as(i32, 32767), @max(@as(i32, tt.EVAL_NONE) + 1, value))));
+    }
+
+    inline fn qsearch_store(self: *Searcher, pos: *position.Position, score: i32, static_eval_val: i32, move: types.Move, flag: tt.Bound) void {
+        if (self.tt_store_is_ambiguous(score, flag)) return;
+
+        var stored = score;
+        if (stored > SCORE_PLY_ADJ and stored <= hce.MateScore) {
+            stored += @as(i32, @intCast(self.ply));
+        } else if (stored < -SCORE_PLY_ADJ and stored >= -hce.MateScore) {
+            stored -= @as(i32, @intCast(self.ply));
+        }
+        self.ttable.set(pos.hash, tt.Item{
+            .score = stored,
+            .static_eval = pack_static_eval(static_eval_val),
+            .bestmove = move,
+            .flag = flag,
+            .depth = 0,
+            .was_pv = 0,
+            .key = @as(u32, @truncate(pos.hash)),
+            .age = self.ttable.age,
+        });
+    }
+
+    inline fn pawn_correction_entry(self: *Searcher, pos: *const position.Position, comptime color: types.Color) *i16 {
+        return &self.pawn_correction[@backingInt(color)][@as(usize, @intCast(pos.pawn_hash % CORRHIST_SIZE))];
+    }
+
+    inline fn nonpawn_correction_entry(self: *Searcher, pos: *const position.Position, comptime color: types.Color, comptime key_color: types.Color) *i16 {
+        return &self.nonpawn_correction[@backingInt(color)][@backingInt(key_color)][@as(usize, @intCast(pos.nonpawn_hash[@backingInt(key_color)] % CORRHIST_SIZE))];
+    }
+
+    inline fn prefetch_child(self: *const Searcher, pos: *const position.Position, move: types.Move) void {
+        const key = pos.prefetch_key_after(move);
+        self.ttable.prefetch(key);
+        pos.evaluator.nnue_evaluator.prefetch_evaluation(key);
+    }
+
+    inline fn prefetch_corrections(self: *Searcher, pos: *const position.Position, comptime color: types.Color) void {
+        @prefetch(self.pawn_correction_entry(pos, color), .{});
+        @prefetch(self.nonpawn_correction_entry(pos, color, .White), .{});
+        @prefetch(self.nonpawn_correction_entry(pos, color, .Black), .{});
+    }
+
+    inline fn corrected_eval(self: *Searcher, pos: *const position.Position, comptime color: types.Color, raw_eval: i32) i32 {
+        const correction = weighted_correction(
+            self.pawn_correction_entry(pos, color).*,
+            self.nonpawn_correction_entry(pos, color, .White).*,
+            self.nonpawn_correction_entry(pos, color, .Black).*,
+        );
+        return std.math.clamp(raw_eval + correction, -SCORE_PLY_ADJ + 1, SCORE_PLY_ADJ - 1);
+    }
+
+    inline fn continuation_history(self: *const Searcher, ply: u32, piece: types.Piece, move: types.Move, comptime plies_ago: u32) i32 {
+        if (ply < plies_ago + 1) return 0;
+        const prev = self.move_history[ply - plies_ago - 1];
+        if (prev.to_u16() == 0) return 0;
+        return self.move_histories.continuation[self.moved_piece_history[ply - plies_ago - 1].pure_index()][prev.to][piece.pure_index()][move.to];
+    }
+
+    inline fn pawn_slot(pos: *const position.Position) u16 {
+        return @intCast(pos.pawn_hash % PAWN_HISTORY_SIZE);
+    }
+
+    pub inline fn pawn_history_of(self: *Searcher, pos: *const position.Position) *PieceToHistory {
+        return &self.move_histories.by_pawns[pawn_slot(pos)];
+    }
+
+    inline fn quiet_history(self: *Searcher, color: types.Color, threatened: types.Bitboard, move: types.Move) *i16 {
+        return quiet_history_entry(&self.move_histories.main[@backingInt(color)], threatened, move);
+    }
+
+    /// The opponent's quiet move is judged by what it did to the static evaluation, whatever the search of this node finds.
+    pub fn credit_eval_swing(self: *Searcher, mover: types.Color, static_eval: i32) void {
+        const move_ply = self.ply - 1;
+        const move = self.move_history[move_ply];
+        const eval_before = self.eval_history[move_ply];
+        const was_in_check = eval_before <= -hce.MateScore + MAX_PLY;
+        if (move.to_u16() == 0 or move.is_capture() or move.is_promotion() or was_in_check) return;
+
+        const mover_loss = static_eval + eval_before;
+        const bonus = std.math.clamp(parameters.EvalSwingOffset - parameters.EvalSwingMultiplier * mover_loss, -parameters.EvalSwingMax, parameters.EvalSwingMax);
+        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), bonus);
+    }
+
+    fn capture_bonus(lesson_depth: i32) i32 {
+        return std.math.clamp(lesson_depth * parameters.CaptureBonusMultiplier - parameters.CaptureBonusOffset, 0, parameters.CaptureBonusMax);
+    }
+
+    fn quiet_bonus(lesson_depth: i32) i32 {
+        return std.math.clamp(lesson_depth * parameters.QuietBonusMultiplier - parameters.QuietBonusOffset, 0, parameters.QuietBonusMax);
+    }
+
+    /// A quiet move refuted this node: it gains in every quiet history, and those tried before it lose.
+    pub fn credit_quiets(self: *Searcher, pos: *const position.Position, color: types.Color, threatened: types.Bitboard, tried: []const types.Move, best_move: types.Move, bonus: i32, with_continuation: bool) void {
+        const pawn_history = self.pawn_history_of(pos);
+        const malus = percent_of(-bonus, parameters.QuietMalusPercent);
+        for (tried) |move| {
+            const credit = if (move.to_u16() == best_move.to_u16()) bonus else malus;
+            const piece = pos.mailbox[move.from].pure_index();
+            add_with_gravity(self.quiet_history(color, threatened, move), percent_of(credit, parameters.MainHistoryPercent));
+            add_with_gravity(&pawn_history[piece][move.to], percent_of(credit, parameters.PawnHistoryPercent));
+            if (with_continuation) self.credit_continuations(self.ply, piece, move, credit);
+        }
+    }
+
+    /// The opponent's quiet move has no answer that reaches alpha. The bonus is what this node's own best move would have had.
+    pub fn credit_unanswered_move(self: *Searcher, mover: types.Color, bonus: i32) void {
+        const move_ply = self.ply - 1;
+        const move = self.move_history[move_ply];
+        if (move.to_u16() == 0 or move.is_capture() or move.is_promotion()) return;
+
+        const piece = self.moved_piece_history[move_ply].pure_index();
+        add_with_gravity(self.quiet_history(mover, self.threatened_history[move_ply], move), percent_of(bonus, parameters.UnansweredMainPercent));
+        add_with_gravity(&self.move_histories.by_pawns[self.pawn_slot_history[move_ply]][piece][move.to], percent_of(bonus, parameters.UnansweredPawnPercent));
+        self.credit_continuations(move_ply, piece, move, bonus);
+    }
+
+    /// Credits a quiet move made or tried at `ply` in the continuation histories of the moves before it.
+    fn credit_continuations(self: *Searcher, ply: u32, piece: usize, move: types.Move, bonus: i32) void {
+        for (CONTINUATION_PLIES_AGO) |plies_ago| {
+            if (ply < plies_ago + 1) break;
+            const earlier_ply = ply - plies_ago - 1;
+            const earlier = self.move_history[earlier_ply];
+            if (earlier.to_u16() == 0) continue;
+            add_with_gravity(&self.move_histories.continuation[self.moved_piece_history[earlier_ply].pure_index()][earlier.to][piece][move.to], bonus);
+        }
+    }
+
+    pub inline fn capture_history_entry(self: *Searcher, pos: *const position.Position, move: types.Move) *i16 {
+        const victim = pos.mailbox[move.to];
+        const victim_type = if (victim == types.Piece.NO_PIECE) types.PieceType.Pawn else victim.piece_type();
+        return &self.capture_history[pos.mailbox[move.from].pure_index()][move.to][victim_type.index()];
+    }
+
+    /// By how many plies a move is extended whose alternatives all stay below the singular window by `shortfall`. More than
+    /// one ply makes the line longer than planned, so a line that has reached the depth of the iteration gets one at most.
+    pub fn singular_extension(self: *const Searcher, shortfall: i32, is_capture: bool) i32 {
+        if (self.ply >= self.iteration_depth or shortfall <= parameters.SEDoubleMargin) return 1;
+        return if (!is_capture and shortfall > parameters.SETripleMargin) 3 else 2;
+    }
+
+    /// A late move was searched at reduced depth on the assumption that it is bad for its side. The static evaluation
+    /// after it, compared with the one before, says whether that was right.
+    pub fn depth_in_hindsight(self: *Searcher, depth: usize, static_eval: i32, in_check: bool) usize {
+        const reduction = self.reduction_history[self.ply];
+        // The searches a node starts at its own ply are not the reduced one.
+        self.reduction_history[self.ply] = 0;
+        if (in_check or reduction < 2) return depth;
+        const mover_loss = static_eval + self.eval_history[self.ply - 1];
+        if (reduction >= 3 and mover_loss <= 0) return depth + 1;
+        if (depth >= 2 and mover_loss > parameters.HindsightMargin) return depth - 1;
+        return depth;
+    }
+
+    pub fn improves_on_the_previous_best(self: *const Searcher) bool {
+        const score_to_match = self.previous_best_score orelse return false;
+        return self.root_improved and self.root_improvement.score >= score_to_match and !self.exact_scores_only;
+    }
+
+    pub fn withdraw_root_improvement(self: *Searcher) void {
+        self.root_improved = false;
+        self.previous_best_score = null;
+    }
+
+    fn record_line(self: *Searcher, index: usize, score: i32, depth: usize) void {
+        self.capture_root_line(&self.lines[index], score, depth);
+        self.line_count = @max(self.line_count, index + 1);
+    }
+
+    fn capture_root_line(self: *const Searcher, line: *RootLine, score: i32, depth: usize) void {
+        line.score = score;
+        line.depth = depth;
+        line.seldepth = self.seldepth;
+        if (self.pv_size[0] > 0 and self.pv[0][0].to_u16() == self.best_move.to_u16()) {
+            line.pv_len = self.pv_size[0];
+            @memcpy(line.pv[0..line.pv_len], self.pv[0][0..line.pv_len]);
+        } else {
+            line.pv_len = 1;
+            line.pv[0] = self.best_move;
+        }
+    }
+
+    fn collect_stats(self: *Searcher) InfoStats {
+        const nodes = self.total_nodes();
+        var tbhits: u64 = self.shared.tbhits;
+        for (0..active_helpers) |i| tbhits += platform.atomic_load(u64, &helper(i).shared.tbhits, .monotonic);
+        const elapsed_ms = self.timer.read() / std.time.ns_per_ms;
+        return .{
+            .nodes = nodes,
+            .nps = nodes * 1000 / @max(@as(u64, 1), elapsed_ms),
+            .hashfull = self.ttable.hashfull(),
+            .tbhits = tbhits,
+            .time_ms = elapsed_ms,
+        };
+    }
+
+    fn report_iteration(self: *const Searcher, w: *std.Io.Writer, pos: *const position.Position, bound: ScoreBound, stats: InfoStats) void {
+        for (self.lines[0..@min(self.line_count, self.multi_pv)], 1..) |*line, multipv| {
+            print_line(w, pos, line, multipv, bound, stats);
+        }
+    }
+
+    inline fn reports_live_info(self: *const Searcher) bool {
+        return self.thread_id == 0 and !self.silent_output and
+            self.timer.read() / std.time.ns_per_ms >= LIVE_INFO_DELAY_MS;
+    }
+
+    fn report_aspiration_failure(self: *Searcher, pos: *const position.Position, score: i32, depth: usize, bound: ScoreBound) void {
+        if (self.root_excluded_count > 0 or self.multi_pv > 1 or self.strength.is_limited() or !self.reports_live_info()) return;
+        const w = self.info_out orelse return;
+        var line: RootLine = .{};
+        self.capture_root_line(&line, score, depth);
+        print_line(w, pos, &line, 1, bound, self.collect_stats());
+    }
+
+    fn report_current_move(self: *const Searcher, pos: *const position.Position, move: types.Move, number: usize, depth: usize) void {
+        const w = self.info_out orelse return;
+        w.print("info depth {} currmove ", .{depth}) catch {};
+        move.uci_print(w, pos.chess960_notation());
+        w.print(" currmovenumber {}" ++ LINE_ENDING, .{number + self.root_excluded_count}) catch {};
+        w.flush() catch {};
+    }
+
+    fn sort_lines(self: *Searcher) void {
+        std.sort.insertion(RootLine, self.lines[0..self.line_count], {}, RootLine.better_than);
+    }
+
+    fn pick_weakened_line(self: *Searcher) usize {
+        const count = @min(self.line_count, self.strength.candidate_count());
+        var scores: [MAX_MOVES]i32 = undefined;
+        for (self.lines[0..count], scores[0..count]) |line, *s| s.* = line.score;
+        if (!self.rng_seeded) {
+            const seed: u96 = @bitCast(self.timer.start_ns);
+            self.rng = std.Random.DefaultPrng.init(@truncate(seed));
+            self.rng_seeded = true;
+        }
+        return self.strength.pick(scores[0..count], self.rng.random());
+    }
+
+    fn find_ponder_move(self: *Searcher, pos: *position.Position, comptime color: types.Color, bm: types.Move, line: ?*const RootLine) types.Move {
+        if (line) |l| {
+            if (l.pv_len >= 2 and l.pv[0].to_u16() == bm.to_u16()) return l.pv[1];
+        }
+        if (bm.to_u16() == 0) return types.Move.empty();
+
+        pos.play_move(color, bm);
+        defer pos.undo_move(color, bm);
+        const entry = self.ttable.get(pos.hash) orelse return types.Move.empty();
+        var replies: types.MoveList = .{};
+        pos.generate_legal_moves(comptime color.invert(), &replies);
+        for (replies.items()) |reply| {
+            if (reply.to_u16() == entry.bestmove.to_u16()) return reply;
+        }
+        return types.Move.empty();
+    }
+
+    fn probe_root_tablebase(self: *Searcher, pos: *position.Position) void {
+        self.syzygy_root_active = false;
+        if (syzygy.active() and syzygy.no_castling_rights(pos) and
+            syzygy.piece_count(pos) <= syzygy.max_pieces())
+        {
+            const repeated = self.count_repetitions(pos) > 1;
+            if (syzygy.probe_root(pos, repeated)) |rr| {
+                if (rr.count > 0) {
+                    self.shared.tbhits += 1;
+                    self.syzygy_root = rr;
+                    self.syzygy_root_active = true;
+                }
+            }
+        }
+    }
+
+    fn build_root_moves(self: *Searcher, pos: *position.Position, comptime color: types.Color) void {
+        var legal: types.MoveList = .{};
+        pos.generate_legal_moves(color, &legal);
+        const legal_count = legal.len;
+
+        if (self.search_move_count > 0) {
+            keep_moves(&legal, self.search_moves[0..self.search_move_count]);
+        }
+        if (self.syzygy_root_active) {
+            self.filter_tb_optimal(&legal);
+        }
+        @memcpy(self.root_moves[0..legal.len], legal.items());
+        self.root_move_count = legal.len;
+        self.root_restricted = self.root_move_count < legal_count;
+    }
+
+    fn keep_moves(list: *types.MoveList, allowed: []const types.Move) void {
+        const moves = list.mutable_items();
+        var kept: usize = 0;
+        for (moves) |m| {
+            if (contains_move(allowed, m)) {
+                moves[kept] = m;
+                kept += 1;
+            }
+        }
+        if (kept > 0) list.truncate(kept);
+    }
+
+    inline fn contains_move(moves: []const types.Move, move: types.Move) bool {
+        for (moves) |m| {
+            if (m.to_u16() == move.to_u16()) return true;
+        }
+        return false;
+    }
+
+    inline fn is_root_excluded(self: *const Searcher, move: types.Move) bool {
+        return contains_move(self.root_excluded[0..self.root_excluded_count], move);
+    }
+
+    fn filter_root_moves(self: *Searcher, list: *types.MoveList) void {
+        const moves = list.mutable_items();
+        var kept: usize = 0;
+        for (moves) |m| {
+            if (self.root_restricted and !contains_move(self.root_moves[0..self.root_move_count], m)) continue;
+            if (self.is_root_excluded(m)) continue;
+            moves[kept] = m;
+            kept += 1;
+        }
+        list.truncate(kept);
+    }
+
+    fn filter_tb_optimal(self: *Searcher, list: *types.MoveList) void {
+        const moves = list.mutable_items();
+        var kept: usize = 0;
+        for (moves) |m| {
+            if (self.root_move_is_tb_optimal(m)) {
+                moves[kept] = m;
+                kept += 1;
+            }
+        }
+        if (kept > 0) list.truncate(kept);
+    }
+
+    fn root_move_is_tb_optimal(self: *Searcher, m: types.Move) bool {
+        const promo: syzygy.PromoKind = if (!m.is_promotion()) .none else switch (m.get_flags().promote_type()) {
+            .Knight => .knight,
+            .Bishop => .bishop,
+            .Rook => .rook,
+            .Queen => .queen,
+            else => unreachable,
+        };
+        for (self.syzygy_root.moves[0..self.syzygy_root.count]) |rm| {
+            if (rm.from == m.from and rm.to == m.to and rm.promo == promo) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn helpers(self: *Searcher, pos: *position.Position, comptime color: types.Color, comptime mode: hce.EvalMode, depth: usize, alpha: i32, beta: i32) void {
+        for (0..active_helpers) |i| {
+            const h = helper(i);
+            h.copy_root_exclusions(self);
+            std.debug.assert(h.root_board.hash == pos.hash and h.hash_history.items.len == self.hash_history.items.len);
+            @atomicStore(bool, &h.shared.stop, false, .monotonic);
+            helper_pool.start_search(i, .{
+                .color = color,
+                .mode = mode,
+                .depth = if (h.thread_id % 2 == 1) depth + 1 else depth,
+                .alpha = alpha,
+                .beta = beta,
+            });
+        }
+    }
+
+    pub fn adopt_root(self: *Searcher, main: *const Searcher, pos: *const position.Position) void {
+        self.root_board.copy_game_state(pos);
+        self.root_evaluation_pending = true;
+        self.hash_history.clear();
+        self.hash_history.append_slice(main.hash_history.items) catch unreachable;
+        self.ttable = main.ttable;
+        self.root_move_count = main.root_move_count;
+        self.root_restricted = main.root_restricted;
+        @memcpy(self.root_moves[0..main.root_move_count], main.root_moves[0..main.root_move_count]);
+    }
+
+    fn copy_root_exclusions(self: *Searcher, main: *const Searcher) void {
+        self.root_excluded_count = main.root_excluded_count;
+        @memcpy(self.root_excluded[0..main.root_excluded_count], main.root_excluded[0..main.root_excluded_count]);
+    }
+
+    pub fn start_helper(self: *Searcher, color: types.Color, mode: hce.EvalMode, depth: usize, alpha: i32, beta: i32) void {
+        self.has_searched = true;
+        if (self.age_pending) {
+            self.age_pending = false;
+            self.reset_heuristics(false);
+        }
+        if (self.root_evaluation_pending) {
+            self.root_evaluation_pending = false;
+            self.root_board.rebuild_evaluation();
+        }
+        self.time_stop = false;
+        self.best_move = types.Move.empty();
+        self.timer = types.Timer.start();
+        self.force_thinking = true;
+        self.iteration_depth = depth;
+        self.ply = 0;
+        self.seldepth = 0;
+
+        switch (color) {
+            inline else => |c| switch (mode) {
+                inline else => |m| _ = self.negamax(self.root_board, c, m, depth, alpha, beta, false, NodeType.Root, false),
+            },
+        }
+    }
+
+    pub fn stop_helpers(_: *Searcher) void {
+        for (0..active_helpers) |i| @atomicStore(bool, &helper(i).shared.stop, true, .monotonic);
+        for (0..active_helpers) |i| helper_pool.worker(i).wait_idle();
+    }
 };
+
+const FARTHEST_WINDOW_EDGE: i32 = 5000;
+
+/// An edge of the aspiration window beyond every evaluation, or one that a decided score has passed, is opened at once.
+fn widened_edge(edge: i32, score: i32, open: i32) i32 {
+    return if (is_tablebase_or_mate(score) or @abs(edge) > FARTHEST_WINDOW_EDGE) open else edge;
+}
+
+/// What a node returns that the static evaluation alone puts above beta: halfway, for the evaluation was not searched.
+/// See docs/SEARCH.md, "Score of a static fail high".
+pub inline fn static_fail_high(beta: i32, eval: i32) i32 {
+    if (is_tablebase_or_mate(beta) or is_tablebase_or_mate(eval)) return beta;
+    return @divTrunc(beta + eval, 2);
+}
+
+/// Whether a table score with this bound says more about a position than its static evaluation does.
+pub inline fn bounds_eval(flag: tt.Bound, table_score: i32, eval: i32) bool {
+    if (@abs(table_score) >= SCORE_PLY_ADJ) return false;
+    return switch (flag) {
+        .Exact => true,
+        .Lower => table_score > eval,
+        .Upper => table_score < eval,
+        else => false,
+    };
+}
+
+pub inline fn is_prunable_quiet(move: types.Move, killers: [2]types.Move) bool {
+    return !move.is_capture() and !move.is_promotion() and
+        move.to_u16() != killers[0].to_u16() and move.to_u16() != killers[1].to_u16();
+}
+
+pub inline fn attacks_king(check_squares: *const position.Position.CheckSquares, piece: types.Piece, move: types.Move) bool {
+    return (check_squares[piece.piece_type().index()] >> move.to) & 1 != 0;
+}
+
+/// Which moves a node leaves out once its pruning has given up on late quiet moves.
+pub const LateQuiets = struct {
+    killers: [2]types.Move,
+    check_squares: *const position.Position.CheckSquares,
+    mailbox: *const [types.N_SQUARES]types.Piece,
+
+    pub inline fn skips(self: LateQuiets, move: types.Move) bool {
+        return is_prunable_quiet(move, self.killers) and !attacks_king(self.check_squares, self.mailbox[move.from], move);
+    }
+
+    pub fn skips_all(self: LateQuiets, moves: []const types.Move) bool {
+        for (moves) |move| {
+            if (!self.skips(move)) return false;
+        }
+        return true;
+    }
+};
+
+pub fn only_captures(moves: []const types.Move) bool {
+    for (moves) |move| {
+        if (!move.is_capture()) return false;
+    }
+    return true;
+}
+
+pub const CORRHIST_SIZE: usize = 16384;
+pub const CORRHIST_GRAIN: i32 = 256;
+pub const CORRHIST_LIMIT: i32 = 32 * CORRHIST_GRAIN;
+const CORRHIST_MAX_BONUS: i32 = CORRHIST_LIMIT / 4;
+const CORRHIST_WEIGHT_SCALE: i32 = 8;
+const PAWN_CORRHIST_WEIGHT: i32 = 8;
+const NONPAWN_CORRHIST_WEIGHT: i32 = 6;
+
+pub fn weighted_correction(pawn: i32, nonpawn_white: i32, nonpawn_black: i32) i32 {
+    return @divTrunc(PAWN_CORRHIST_WEIGHT * pawn + NONPAWN_CORRHIST_WEIGHT * (nonpawn_white + nonpawn_black), CORRHIST_GRAIN * CORRHIST_WEIGHT_SCALE);
+}
+
+pub fn update_correction(entry: *i16, best_score: i32, static_eval: i32, depth: usize) void {
+    const diff = std.math.clamp(best_score - static_eval, -CORRHIST_LIMIT, CORRHIST_LIMIT);
+    const bonus = std.math.clamp(diff * @as(i32, @intCast(depth)), -CORRHIST_MAX_BONUS, CORRHIST_MAX_BONUS);
+    const value: i32 = entry.*;
+    entry.* = @intCast(value + bonus - @divTrunc(value * @as(i32, @intCast(@abs(bonus))), CORRHIST_LIMIT));
+}
+
+pub inline fn quiet_history_entry(history: anytype, threatened: types.Bitboard, move: types.Move) @TypeOf(&history[0][0][0][0]) {
+    const from_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.from)));
+    const to_threatened: u1 = @truncate(threatened >> @as(u6, @intCast(move.to)));
+    return &history[from_threatened][move.from][to_threatened][move.to];
+}
+
+inline fn percent_of(value: i32, percentage: i32) i32 {
+    return @divTrunc(value * percentage, 100);
+}
+
+/// Moves an entry towards `HistoryGravityMax` or its negative. It stays between them as long as no bonus exceeds that limit.
+inline fn add_with_gravity(entry: *i16, bonus: i32) void {
+    entry.* += @intCast(bonus - @divTrunc(@as(i32, entry.*) * @as(i32, @intCast(@abs(bonus))), parameters.HistoryGravityMax));
+}
+
+comptime {
+    const greatest_percent = @max(
+        100,
+        parameters.limits_of("MainHistoryPercent").greatest,
+        parameters.limits_of("PawnHistoryPercent").greatest,
+        parameters.limits_of("UnansweredMainPercent").greatest,
+        parameters.limits_of("UnansweredPawnPercent").greatest,
+    );
+    const greatest_quiet_bonus = percent_of(percent_of(parameters.limits_of("QuietBonusMax").greatest, @max(100, parameters.limits_of("QuietMalusPercent").greatest)), greatest_percent);
+    const greatest_bonus = @max(greatest_quiet_bonus, parameters.limits_of("CaptureBonusMax").greatest, parameters.limits_of("EvalSwingMax").greatest);
+    if (greatest_bonus > parameters.limits_of("HistoryGravityMax").least) @compileError("a history bonus can exceed the limit of the histories, which would make them oscillate");
+}
+
+const InfoStats = struct {
+    nodes: u64,
+    nps: u64,
+    hashfull: u64,
+    tbhits: u64,
+    time_ms: u64,
+};
+
+inline fn mate_distance(score: i32) i32 {
+    return @divTrunc(hce.MateScore - @as(i32, @intCast(@abs(score))) + 1, 2);
+}
+
+fn is_tablebase_or_mate(score: i32) bool {
+    return @abs(score) >= TB_SCORE_FLOOR;
+}
+
+pub fn uci_centipawns(score: i32) i32 {
+    if (!is_tablebase_or_mate(score)) return wdl_model.normalized(score);
+    const plies_to_win = TB_WIN_SCORE - @as(i32, @intCast(@abs(score)));
+    return if (score > 0) TB_UCI_SCORE - plies_to_win else plies_to_win - TB_UCI_SCORE;
+}
+
+fn shown_score(pos: *const position.Position, score: i32) i32 {
+    if (wdl_model.SCORE_UNITS == .search or is_tablebase_or_mate(score)) return score;
+    return std.math.clamp(hce.in_win_rate_model_units(pos, score), 1 - TB_SCORE_FLOOR, TB_SCORE_FLOOR - 1);
+}
+
+fn print_line(w: *std.Io.Writer, pos: *const position.Position, line: *const RootLine, multipv: usize, bound: ScoreBound, stats: InfoStats) void {
+    const score = shown_score(pos, line.score);
+    w.print("info depth {} seldepth {} multipv {} score ", .{ line.depth, line.seldepth, multipv }) catch {};
+    if (hce.is_near_mate(score)) {
+        w.print("mate {}", .{mate_distance(score) * @as(i32, if (score > 0) 1 else -1)}) catch {};
+    } else {
+        w.print("cp {}", .{uci_centipawns(score)}) catch {};
+    }
+    if (wdl_model.show_wdl) {
+        const p = if (is_tablebase_or_mate(score))
+            wdl_model.decisive(score)
+        else
+            wdl_model.predict(score, pos.absolute_ply());
+        w.print(" wdl {} {} {}", .{ p.win, p.draw, p.loss }) catch {};
+    }
+    switch (bound) {
+        .exact => {},
+        .lower => w.writeAll(" lowerbound") catch {},
+        .upper => w.writeAll(" upperbound") catch {},
+    }
+    w.print(" nodes {} nps {} hashfull {} tbhits {} time {} pv", .{ stats.nodes, stats.nps, stats.hashfull, stats.tbhits, stats.time_ms }) catch {};
+    for (line.pv[0..line.pv_len]) |move| {
+        w.writeByte(' ') catch {};
+        move.uci_print(w, pos.chess960_notation());
+    }
+    w.writeAll(LINE_ENDING) catch {};
+    w.flush() catch {};
+}
 
 test "contempt only reinterprets exact TT zero" {
     const old_contempt = contempt;
