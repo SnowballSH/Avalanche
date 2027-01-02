@@ -23,6 +23,7 @@ the binary is copied there and run.
 | `-Dhead=<head>` | The layers after the feature transformer: `single`, `multi`, or `auto` (the default), which reads them off the `-Dnet` file (docs/NNUE.md) |
 | `-Dbuckets=<n>` | King input buckets of the feature transformer: 16 (the default), mirrored king buckets, as in every network under `nets/`, or 1, no king buckets. A `-Dnet` file of the other kind is a compile error |
 | `-Dversion=<x.y.z>` | Version reported by `uci`. Without it a build reports its build time, which is why the configuration is never cached (`b.graph.poisonCache()`) |
+| `-Dtuning=true` | Include EvalScale and SPSA parameters in the UCI option list (default off). With the Makefile use `make TUNING=true`. |
 | `-Dstrip=true` | No debug information in the binary. The release script passes it |
 | `-Dtarget-name=<name>` | File name of the binary |
 | `-Dtest-filter=<text>` | Only the unit tests whose name contains the text |

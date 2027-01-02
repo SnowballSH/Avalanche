@@ -1,3 +1,9 @@
+# v5.1.1
+
+- Native builds now list 18 UCI options by default. Thanks to Gabor Szots of CCRL for [reporting the crowded list](https://github.com/SnowballSH/Avalanche/issues/132).
+- Scripts can still set `EvalScale` and all 91 tuning parameters by name. Use `-Dtuning=true` to show them in GUIs.
+- The search, network and default settings are unchanged from 5.1.0.
+
 # v5.1.0
 
 ## Changes since 5.0.0

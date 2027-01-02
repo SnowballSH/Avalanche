@@ -215,7 +215,7 @@ test "options: EvalFile keeps the network on bad files and loads valid ones" {
     try std.testing.expectEqualStrings(build_options.net_name, weights.active_network());
 }
 
-test "options: EvalScale parses, clamps to its bounds and is advertised" {
+test "options: EvalScale parses and clamps in both build modes" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -231,12 +231,21 @@ test "options: EvalScale parses, clamps to its bounds and is advertised" {
     try expectEqual(hce.MAX_EVAL_SCALE, hce.eval_scale);
     try std.testing.expectError(options.SetOptionError.InvalidValue, f.set("name EvalScale value loud"));
     try expectEqual(hce.MAX_EVAL_SCALE, hce.eval_scale);
+}
 
+test "options: only tuning builds advertise EvalScale and SPSA parameters" {
     var listing: [16 * 1024]u8 = undefined;
     var w = std.Io.Writer.fixed(&listing);
     try options.print_all(&w);
     const advertised = comptimePrint("option name EvalScale type spin default {d} min {d} max {d}", .{ hce.DEFAULT_EVAL_SCALE, hce.MIN_EVAL_SCALE, hce.MAX_EVAL_SCALE });
-    try expect(std.mem.find(u8, w.buffered(), advertised) != null);
+    const output = w.buffered();
+    try expectEqual(build_options.tuning, std.mem.find(u8, output, "option name EvalScale ") != null);
+    if (build_options.tuning) try expect(std.mem.find(u8, output, advertised) != null);
+    var buf: [128]u8 = undefined;
+    for (parameters.TunableParams) |tunable| {
+        const prefix = try std.mem.print(&buf, "option name {s} ", .{tunable.name});
+        try expectEqual(build_options.tuning, std.mem.find(u8, output, prefix) != null);
+    }
 }
 
 const EVAL_SCALE_FENS = [_][]const u8{

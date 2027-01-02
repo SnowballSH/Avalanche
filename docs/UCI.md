@@ -44,12 +44,17 @@ command is an error: nothing is run, a usage message goes to standard error and 
 | Skill Level | spin | 20 | 0–20 |
 | SyzygyPath, SyzygyProbeDepth, SyzygyProbeLimit, Syzygy50MoveRule | | | tablebases; an empty `SyzygyPath` (or `<empty>`) unloads them; unavailable on wasm |
 | EvalFile | string | `<embedded>` | load a network file at runtime (same architecture as the embedded net); `<embedded>` or an empty value restores the built-in net; unavailable on wasm |
-| EvalScale | spin | 996 | 500–2000, permille multiplier on the network output, see [DATAGEN.md](DATAGEN.md#network-eval-scale); changing it clears the hash |
 | UCI_ShowWDL | check | false | |
 | Contempt | spin | 0 | |
 
-Tunable search parameters are also exposed as spin options for SPSA; their names are matched like the
-others, without regard to case.
+Release builds omit `EvalScale` and the SPSA search parameters from the list printed by `uci`.
+Scripts can still set them by name with `setoption`. For a GUI or tuner that discovers them
+through `uci`, build with `zig build --release=fast -Dtuning=true` or `make TUNING=true`.
+Both builds list search parameters and their live values with `spsa`. The `spsa++` command
+selects the subset marked for tuning.
+
+`EvalScale` multiplies the network output in parts per thousand (500–2000, default 996 for
+Huoshi-E400). Changing it clears the hash. See [network evaluation scale](DATAGEN.md#network-eval-scale).
 
 An option the build target cannot honour is neither advertised by `uci` nor accepted by `setoption`.
 A failed `setoption` is reported as `info string setoption failed (<reason>): <the rest of the line>`:

@@ -344,13 +344,24 @@ class UciProtocolTest(EngineCommandTest):
         self.assertTrue(answer.startswith("info string EvalFile: using "), answer)
 
     def test_tunable_names_ignore_case(self) -> None:
-        default = self.engine.options[TUNABLE].default
-        self.engine.send(f"setoption name {TUNABLE.swapcase()} value {default}")
-        self.engine.expect_silence("info string setoption failed", SETOPTION_FAILURE_WINDOW)
+        def tuning_value(command: str) -> str:
+            self.engine.send(command)
+            self.engine.send("isready")
+            lines = self.engine.read_until("readyok", READY_TIMEOUT)
+            return next(line.split(", ")[2] for line in lines if line.startswith(f"{TUNABLE}, "))
+
+        original = tuning_value("spsa")
+        changed = str(int(original) + 1)
+        try:
+            self.engine.send(f"setoption name {TUNABLE.swapcase()} value {changed}")
+            self.assertEqual(tuning_value("spsa++"), changed)
+        finally:
+            self.engine.send(f"setoption name {TUNABLE} value {original}")
 
     def test_failed_setoption_names_the_reason(self) -> None:
         for arguments, reason in (
             ("name NoSuchOption value 1", "UnknownOption"),
+            ("name EvalScale value loud", "InvalidValue"),
             (f"name {TUNABLE} value x", "InvalidValue"),
         ):
             self.assertEqual(
