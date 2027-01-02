@@ -21,6 +21,8 @@ const Fixture = struct {
     out: std.Io.Writer = undefined,
 
     fn init(self: *Fixture) !void {
+        // NumaPolicy reads Linux sysfs even when these tests run in isolation.
+        platform.io = std.testing.io;
         support.init_tables();
         self.* = .{ .pos = try support.new_position() };
         self.out = std.Io.Writer.fixed(&self.buf);
@@ -157,7 +159,6 @@ test "options: EvalFile keeps the network on bad files and loads valid ones" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
-    platform.io = std.testing.io;
     const embedded_eval = support.network_output(f.pos);
 
     try f.set("name EvalFile value /nonexistent/avalanche.nnue");
