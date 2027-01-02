@@ -1,6 +1,6 @@
 .{
     .name = .avalanche,
-    .version = "5.1.0",
+    .version = "5.1.1",
     .dependencies = .{},
     .minimum_zig_version = "0.17.0",
     .paths = .{

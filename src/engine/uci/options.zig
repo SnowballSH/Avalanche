@@ -1,6 +1,7 @@
 //! See docs/UCI.md.
 
 const std = @import("std");
+const build_options = @import("build_options");
 const platform = @import("../../platform.zig");
 const search = @import("../search.zig");
 const tt = @import("../tt.zig");
@@ -53,6 +54,8 @@ const Option = struct {
     kind: Kind,
     apply: *const fn (ctx: Context, value: Value) anyerror!void,
     available: bool = true,
+    // Hidden options still accept setoption from scripts and saved configurations.
+    advertise: bool = true,
 
     fn matches(self: *const Option, name: []const u8) bool {
         if (std.ascii.eqlIgnoreCase(self.name, name)) return true;
@@ -87,14 +90,14 @@ const OPTIONS = [_]Option{
     .{ .name = "SyzygyProbeLimit", .kind = .{ .spin = .{ .default = syzygy.DEFAULT_PROBE_LIMIT, .min = 1, .max = syzygy.MAX_PROBE_LIMIT } }, .apply = set_syzygy_probe_limit, .available = syzygy.supported },
     .{ .name = "Syzygy50MoveRule", .kind = .{ .check = syzygy.DEFAULT_USE_RULE50 }, .apply = set_syzygy_rule50, .available = syzygy.supported },
     .{ .name = "EvalFile", .kind = .{ .string = weights.EMBEDDED_NAME }, .apply = set_eval_file, .available = weights.supports_eval_file },
-    .{ .name = "EvalScale", .kind = .{ .spin = .{ .default = hce.DEFAULT_EVAL_SCALE, .min = hce.MIN_EVAL_SCALE, .max = hce.MAX_EVAL_SCALE } }, .apply = set_eval_scale },
+    .{ .name = "EvalScale", .kind = .{ .spin = .{ .default = hce.DEFAULT_EVAL_SCALE, .min = hce.MIN_EVAL_SCALE, .max = hce.MAX_EVAL_SCALE } }, .apply = set_eval_scale, .advertise = build_options.tuning },
     .{ .name = "UCI_ShowWDL", .kind = .{ .check = false }, .apply = set_show_wdl },
     .{ .name = "Contempt", .kind = .{ .spin = .{ .default = 0, .min = -search.MAX_CONTEMPT, .max = search.MAX_CONTEMPT } }, .apply = set_contempt },
 };
 
 pub fn print_all(out: *std.Io.Writer) !void {
     for (OPTIONS) |option| {
-        if (!option.available) continue;
+        if (!option.available or !option.advertise) continue;
         try out.print("option name {s} type ", .{option.name});
         switch (option.kind) {
             .check => |default| try out.print("check default {}", .{default}),
@@ -108,6 +111,7 @@ pub fn print_all(out: *std.Io.Writer) !void {
         }
         try out.writeAll(search.LINE_ENDING);
     }
+    if (!build_options.tuning) return;
     for (parameters.TunableParams) |tunable| {
         try out.print("option name {s} type spin default {d} min {d} max {d}" ++ search.LINE_ENDING, .{ tunable.name, tunable.value, tunable.min_value, tunable.max_value });
     }

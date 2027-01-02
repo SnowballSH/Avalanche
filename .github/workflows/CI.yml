@@ -70,6 +70,10 @@ jobs:
         if: runner.os != 'Windows'
         run: zig build test -Doptimize=safe
 
+      - name: UCI options with tuning enabled
+        if: runner.os == 'Linux'
+        run: zig build test -Dtuning=true -Dtest-filter='options:'
+
       - name: Unit tests (single-layer head)
         if: runner.os == 'Linux'
         run: zig build test -Dnet=nets/dianguang-1.nnue

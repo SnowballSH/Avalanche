@@ -70,6 +70,8 @@ pub fn build(b: *std.Build) void {
         break :version build_timestamp(b);
     };
     build_options.addOption([]const u8, "version", version);
+    const tuning = b.option(bool, "tuning", "Advertise EvalScale and SPSA parameters as UCI options") orelse false;
+    build_options.addOption(bool, "tuning", tuning);
     build_options.addOption(usize, "input_buckets", input_buckets);
     build_options.addOption(HeadOption, "head", head);
     build_options.addOption([]const u8, "net_name", std.fs.path.stem(net_path));
