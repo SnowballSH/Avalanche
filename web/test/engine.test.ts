@@ -18,7 +18,7 @@ const SKILL_DEPTH_LIMIT = SKILL_LEVEL + 1;
 const LARGEST_HASH_MB_BELOW_2_GIB = 2 * 1024 - 1;
 const HASH_OPTION = /^option name Hash type spin default \d+ min 1 max (?<max>\d+)$/;
 const NETWORK_ANNOUNCEMENT =
-  /^info string NNUE evaluation using (?<name>\S+) \(768x\d+->\d+->pairwise->\d+x2->\d+->1x\d+, \d+ MiB\)$/;
+  /^info string NNUE evaluation using (?<name>\S+) \(768x\d+(?:\+threats)?(?:\+pawn-pairs)?->\d+->pairwise->\d+x2->\d+->1x\d+, \d+ MiB\)$/;
 
 function reported(output: readonly string[], field: "nodes" | "depth"): number[] {
   const pattern = new RegExp(` ${field} (\\d+) `);

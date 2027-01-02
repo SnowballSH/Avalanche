@@ -10,6 +10,44 @@
 - Syzygy probing now uses a Zig port of Pyrrhic. Building Avalanche no longer requires the translate-c dependency.
 - Network tools support reordering neurons and checking compact feature rows. Multi-layer builds also support widths of 384 and 512.
 
+## Match results
+
+[STC vs Avalanche 5.0.0](https://openbench.snowballsh.com/test/95/)
+
+```
+Elo   | +105.18 (95% CI +101.46 to +108.92)
+Conf  | 8.0+0.08s Threads=1 Hash=16MB
+Games | N: 10010 W: 4110 L: 1169 D: 4731
+Penta | [6, 301, 1773, 2596, 329]
+```
+
+[LTC vs Avalanche 5.0.0](https://openbench.snowballsh.com/test/96/)
+
+```
+Elo   | +86.61 (95% CI +79.02 to +94.29)
+Conf  | 40.0+0.40s Threads=1 Hash=64MB
+Games | N: 2002 W: 734 L: 245 D: 1023
+Penta | [0, 72, 393, 511, 25]
+```
+
+[Four-thread LTC vs Avalanche 5.0.0](https://openbench.snowballsh.com/test/97/)
+
+```
+Elo   | +94.70 (95% CI +79.96 to +109.77)
+Conf  | 40.0+0.40s Threads=4 Hash=64MB
+Games | N: 500 W: 196 L: 63 D: 241
+Penta | [0, 12, 101, 129, 8]
+```
+
+[Chess960 STC vs Avalanche 5.0.0](https://openbench.snowballsh.com/test/98/)
+
+```
+Elo   | +96.25 (95% CI +87.63 to +104.98)
+Conf  | 8.0+0.08s Threads=1 Hash=16MB
+Games | N: 2010 W: 670 L: 127 D: 1213
+Penta | [1, 64, 420, 431, 89]
+```
+
 # v5.0.0
 
 - Match Results

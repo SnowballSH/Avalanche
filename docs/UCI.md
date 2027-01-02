@@ -107,8 +107,8 @@ when a `go` starts; every other option changes engine-wide state as soon as it i
 - **Network name**: every `go` (and `eval`) starts with
   `info string NNUE evaluation using <name> (<architecture>, <size> MiB)`,
   where `<name>` is the stem of the `-Dnet` file the binary embeds (e.g.
-  `huoshi-e400`) or the file name of the network loaded with `EvalFile`. As in
-  Stockfish, this lets a log or a GUI show which network produced an analysis.
+  `huoshi-e400`) or the file name of the network loaded with `EvalFile`. The default network
+  reports `768x16+threats+pawn-pairs->512->pairwise->16x2->32->1x8`.
 - **EvalFile**: a file is validated (architecture, exact size, weight ranges)
   into a temporary buffer before it replaces the active network, so a bad file
   never leaves the engine without a network; cached accumulators are then

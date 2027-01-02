@@ -40,7 +40,9 @@ OPTION = re.compile(
 BESTMOVE = re.compile(r"bestmove (?P<move>\S+)(?: ponder (?P<ponder>\S+))?")
 NNUE_EVALUATION = re.compile(r"info string NNUE evaluation -?\d+ cp \(white side\)")
 FINAL_EVALUATION = re.compile(r"info string Final evaluation (-?\d+) cp \(white side\)")
-NETWORK_ANNOUNCEMENT = re.compile(r"using \S+ \(768x\d+->\d+->(\d+|pairwise->\d+x2->\d+->1x\d+), \d+ MiB\)$")
+NETWORK_ANNOUNCEMENT = re.compile(
+    r"using \S+ \(768x\d+(?:\+threats)?(?:\+pawn-pairs)?->\d+->(\d+|pairwise->\d+x2->\d+->1x\d+), \d+ MiB\)$"
+)
 SCORE_WITH_WDL = re.compile(r" score \S+ -?\d+ wdl (\d+) (\d+) (\d+)(?: (?:lower|upper)bound)? nodes ")
 
 HANDSHAKE_TIMEOUT = 30.0
@@ -375,6 +377,8 @@ class UciProtocolTest(EngineCommandTest):
         announcements = [line for line in output if line.startswith("info string NNUE evaluation using ")]
         self.assertEqual(len(announcements), 1, output)
         self.assertRegex(announcements[0], NETWORK_ANNOUNCEMENT)
+        if "using huoshi-e400 " in announcements[0]:
+            self.assertIn("768x16+threats+pawn-pairs->512->pairwise->16x2->32->1x8", announcements[0])
 
     def test_go_after_ucinewgame_searches_the_start_position(self) -> None:
         self.engine.search("startpos moves e2e4 e7e5", f"depth {NEW_GAME_DEPTH}")
