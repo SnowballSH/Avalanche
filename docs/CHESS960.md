@@ -22,10 +22,9 @@ hard-coded e1/h1 masks:
   black O-O, black O-O-O), which is also the Zobrist `CastlingHash` index, so
   standard-chess hashes are unchanged.
 
-`play_move` updates rights with a single lookup:
-`rights &= ~(revoked_by[from] | revoked_by[to])`, skipped entirely once no
-rights remain. Castling legality in movegen is two mask tests against the
-occupancy and the enemy attack map that legal movegen already computes.
+When castling rights remain, `play_move` combines the masks for both squares
+with `rights &= ~(revoked_by[from] | revoked_by[to])`. The move generator tests both masks
+against the occupancy and the enemy attack map it already computed.
 
 The only Chess960-specific check: when the castling rook is not on an edge
 file, removing it can uncover a rank attack on the king's destination (e.g.
@@ -69,7 +68,12 @@ unkeyed on unmake, like every other move (docs/BOARD.md).
 
 `src/chess/frc.zig` generates Chess960 back ranks in Scharnagl numbering
 (518 = standard) and builds FRC/DFRC FENs. `genfens N seed S book None frc|dfrc`
-produces randomized openings from them for OpenBench.
+produces randomized openings from them for OpenBench. For example, from the repository root:
+
+```sh
+zig-out/bin/Avalanche "genfens 10 seed 1 book None frc"
+zig-out/bin/Avalanche "genfens 10 seed 1 book None dfrc"
+```
 
 ## Tests
 

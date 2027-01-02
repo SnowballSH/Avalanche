@@ -81,7 +81,7 @@ Start in [search.zig](../src/engine/search.zig). The main functions appear in ca
   lower bound and a loss an upper bound in the band of "Score ranges", a draw is exact. A
   result that decides the node is stored in the transposition table and returned; otherwise
   it narrows the window. With `Syzygy50MoveRule` (the default) a cursed win and a blessed
-  loss are draws, without it the win and the loss they are.
+  loss count as draws. If disabled, they count as a win and a loss respectively.
 - The root probes the DTZ tables, or the WDL tables when the DTZ probe fails, under the
   same conditions on castling rights and piece count, and keeps the root moves that share
   the best rank ("Search integration" in docs/UCI.md, under "Root candidates").
@@ -431,9 +431,12 @@ Start in [search.zig](../src/engine/search.zig). The main functions appear in ca
 
 ## Evaluation scale
 
-- The search sees 860/1024 of the network's output, less 5/1024 for every ply
-  of the fifty-move counter. It used to see 700/1024 plus a part that grew with
-  the material on the board, 909/1024 at the start of a game.
+- For NNUE evaluations, `evaluate_mode` first applies `EvalScale` in parts per
+  thousand (996 for Huoshi-E400). After any drawish-endgame adjustment it applies
+  `(860 - 5 * fifty) / 1024`. Integer divisions truncate toward zero. See
+  [Raw evaluation](DATAGEN.md#raw-evaluation) for the datagen exception.
+- Through 5.0.0 the base scale varied with material, from 700/1024 up to
+  909/1024 in the initial position.
 - Margins, histories and corrections compare evaluations of positions with
   different material. With a scale that follows the material every exchange
   made the same advantage look smaller, by up to 23% over a whole game.
@@ -554,7 +557,7 @@ one or two moves, so nothing is computed before the search asks for a move that 
 ### What is computed when
 
 - The first pick looks for the hash move in the list and returns it. No move has a score yet. In
-  `bench` (8,196,737 nodes) 512,149 of 3,328,581 lists begin with the hash move, and 356,027 of them
+  an earlier `bench` run (8,196,737 nodes) 512,149 of 3,328,581 lists begin with the hash move, and 356,027 of them
   never ask for a second one.
 - The second pick, or the first without a hash move, scores the captures, the promotions, the
   killers and the counter move. A block of moves is compared with the favourites of the node and

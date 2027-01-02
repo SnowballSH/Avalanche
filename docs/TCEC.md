@@ -15,7 +15,10 @@ the branch its name.
 
 ## What `update.sh` leaves behind
 
-TCEC's updater sources `update.sh` with bash in a directory of its choosing. The script needs `git`,
+Use a dedicated working directory. The installer runs `git reset --hard FETCH_HEAD`
+inside the `Avalanche` subdirectory and discards local edits to tracked files there.
+
+TCEC's updater sources `update.sh` with Bash. The script needs `git`,
 `wget`, `tar` with `xz`, and access to github.com, raw.githubusercontent.com and ziglang.org. When
 it returns:
 
@@ -48,11 +51,11 @@ The version is made of `version` in `build.zig.zon` and the commit that was buil
 
 | Commit built | `id name` |
 |---|---|
-| the one the tag `v<version>` points to | `Avalanche <version>`, for example `Avalanche 5.0.0` |
-| any other | `Avalanche <version>-dev-<commit>`, for example `Avalanche 5.0.0-dev-1a2b3c4d`: a development build that follows that release |
+| the one the tag `v<version>` points to | `Avalanche <version>`, for example `Avalanche 5.1.1` |
+| any other | `Avalanche <version>-dev-<commit>`, for example `Avalanche 5.1.1-dev-1a2b3c4d`: a development build that follows that release |
 
-Every new commit on `master` reports a new version, which is what lets `version.py` be the
-constant `uci_version`.
+The installer uses the first eight hexadecimal digits of the commit ID for development builds.
+TCEC can therefore identify the build from the UCI name alone.
 
 A release has two parts that must agree: the commit that sets `version` in `build.zig.zon`, and the
 tag `v<version>` on that same commit. Until the tag exists, that commit reports the `-dev-` form.
