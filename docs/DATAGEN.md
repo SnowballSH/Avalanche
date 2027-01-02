@@ -92,13 +92,15 @@ ended with status 1 or 2. The output file is created exclusively and is never ov
 On success the only stdout output is one JSON line:
 
 ```json
-{"positions":2154,"games":19,"white_wins":8,"draws":5,"black_wins":6,"discarded_games":2,"seconds":1.44,"seed":1,"network_scale":860,"raw_eval":false}
+{"positions":2154,"games":19,"white_wins":8,"draws":5,"black_wins":6,"discarded_games":2,"seconds":1.44,"seed":1,"network_scale":856,"raw_eval":false}
 ```
 
 The banner and per-thread progress go to stderr. `positions` counts `(move, score)` pairs, i.e. positions before
 training filters. `games` counts written games and `discarded_games` the ones that were played but left nothing in
-the file. `raw_eval` is always present and repeats the `raweval` option. `network_scale` is the scale of the recorded
-scores in 1024ths of the network's output, 1024 with `raweval=true` (see [Raw evaluation](#raw-evaluation)).
+the file. `raw_eval` is always present and repeats the `raweval` option. `network_scale` reports the nominal scale before
+the fifty-move adjustment, in units of 1/1024. Raw runs report 1024. Scaled runs report
+`trunc(860 * DEFAULT_EVAL_SCALE / 1000)`, which is 856 for Huoshi-E400. This metadata
+does not describe every rounding step or endgame adjustment.
 
 ## Openings
 
@@ -126,19 +128,21 @@ loader (`src/engine/datagen/book.zig`).
 
 ## Raw evaluation
 
-The engine post-processes the network output before the search sees it: a division by 8 for drawish material, a
-scaling by `(860 - 5 * fifty) / 1024`, and contempt. With the default `raweval=false` the recorded scores carry
-those transformations, so a network trained on them learns the scaled values and the engine then scales its
-output a second time at inference. `raweval=true` generates labels on the network's own scale: the
-datagen searches use the network output as is, and contempt is forced to 0. Positions the network is not used for
-(no pawns and at most a rook or two minor pieces in total) keep the hand-crafted evaluation with its usual
-corrections in both modes.
+By default, the search first multiplies the network output by `EvalScale / 1000`
+(996/1000 for Huoshi-E400). It divides certain drawish pawnless endgame scores by
+eight, then multiplies by `(860 - 5 * fifty) / 1024`. Each division truncates towards
+zero. Training on these scores and applying the same scaling at inference can
+compound the effect.
 
-Nothing is rescaled to compensate: the adjudication thresholds, the opening rejection threshold (600 cp), the
-bulletformat recording window and the stored scores all operate on raw-scale scores, which are larger in magnitude
-than scaled ones (by about 1024/860, and more as the fifty-move counter grows). Datasets generated with and
-without `raweval=true` therefore label the same position differently and must not be mixed blindly; tell them apart
-by the `Eval:` line of the settings that `scripts/datagen.sh` keeps next to a file, or by the summary line.
+With `raweval=true`, the search uses the raw network output for static evaluation and
+sets contempt to zero. The labels still come from search. Positions without pawns
+and with phase below three retain the hand-crafted evaluation in both modes.
+
+The adjudication thresholds, opening rejection threshold (600 cp) and bulletformat
+recording window stay fixed. With Huoshi-E400 and a zero fifty-move counter, raw
+evaluations are roughly 1.20 times the scaled values before endgame adjustments.
+Keep raw and scaled chunks distinguishable using the `Eval:` line saved by
+`scripts/datagen.sh` or the JSON summary.
 
 Up to version 5.0.0 the scale was `(700 + phase_material / 32 - 5 * fifty) / 1024`. Scaled datasets of those
 versions label the same position up to 6% higher at the start of a game and up to 19% lower without pieces. The files
@@ -335,10 +339,10 @@ Avalanche netscale net=<candidate.nnue> ref=<reference.nnue> positions=<file.epd
 
 then give the candidate `EvalScale=<eval_scale>` in the SPRT (the reference keeps its default).
 
-Both networks are evaluated by the build that runs the tool, so both must have its architecture (`-Dhead`, see
-[NNUE.md](NNUE.md)): the default build compares multi-layer networks, and to compare two single-layer networks,
-build with one of them as `-Dnet`. A file of the other architecture is refused with the message `EvalFile` gives for
-it.
+Both files must match the running engine's [architecture](NNUE.md), including the
+head, width, bucket count and enabled relation features. Build with one of them as
+`-Dnet`. A Huoshi-E400 binary cannot load a Dianguang-5 reference even though both
+use multi-layer heads.
 
 For both networks the tool takes the mean absolute raw network output (centipawns for the side to move, before
 `EvalScale`, the eval post-scaling, the drawish division and correction history) over the positions the engine would
@@ -348,14 +352,20 @@ that remain. An invalid position line is an error naming the line. Use a represe
 (for example a sample of the positions the network was trained on, or a large opening book), not a handful of lines:
 the factor is an average and depends on the mix of material and game phase.
 
-It prints one JSON line: `positions`, `ref_mean_abs`, `candidate_mean_abs`, `factor` (`ref_mean_abs /
-candidate_mean_abs`) and `eval_scale` (`factor` in permille, rounded). When `eval_scale` falls outside the option's
-500–2000 range the line is still printed, with a warning and exit code 1. Exit code 2 means bad options.
+The JSON result includes `positions`, `ref_mean_abs`, `candidate_mean_abs`,
+`factor = ref_mean_abs / candidate_mean_abs` and
+`eval_scale = round(factor * DEFAULT_EVAL_SCALE)`. Comparing Huoshi-E400 with
+itself gives `factor=1` and `eval_scale=996` on a sample with a nonzero mean.
+An out-of-range scale still produces JSON, a warning and exit code 1. Bad options
+give exit code 2.
 
 `EvalScale` multiplies the network output as it enters the static evaluation (`raw * EvalScale / 1000`, truncated),
 so the post-scaling, correction history and the hash table all see the scaled value. The default
-is 996 for builds with both Huoshi feature families. Other builds use 1000, an exact identity. A network that was tested with another value becomes the default network together
-with that value (`DEFAULT_EVAL_SCALE` in `src/engine/hce.zig`). The network file is never rewritten: the output weights of a single-layer network are small integers (at
+is 996 for builds with both Huoshi feature families. Other builds use 1000, an exact
+identity. If a candidate was tested at a different scale, update `DEFAULT_EVAL_SCALE`
+in `src/engine/hce.zig` when adopting it. The network file stays unchanged because
+the output weights of a single-layer network are small integers (at
 most 127 in magnitude), so re-rounding them adds eval noise of about 10 cp RMS per position that a mean cannot show,
-and a network whose weights already sit at the 127 clip, as Dianguang-1's do, could not be scaled up at all. Datagen and
-`netscale` run at the default scale and record the unscaled output.
+and a network whose weights already sit at the 127 clip, as Dianguang-1's do, could not be scaled up at all.
+
+`netscale` always measures raw output. Datagen uses scaled evaluations unless you pass `raweval=true`.

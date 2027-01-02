@@ -6,6 +6,21 @@ and from Ronald de Man's probing code. The licence of that code is `src/syzygy/L
 release package). `src/engine/syzygy.zig` is the engine's side: the UCI settings, and the probes in terms of
 `position.Position` (docs/SEARCH.md, "Tablebases"). The engine has no C code.
 
+## Using tablebases
+
+Use a native build. Set `SyzygyPath` to one or more directories containing the
+table files. Separate directories with `:` on Unix or `;` on Windows.
+
+```text
+setoption name SyzygyPath value /data/syzygy/wdl:/data/syzygy/dtz
+isready
+```
+
+Check the `info string Syzygy` response for the largest loaded table or a load failure.
+`readyok` alone only confirms that the engine processed the commands. To unload the
+tables, send `setoption name SyzygyPath value <empty>`. See [UCI options](UCI.md#options)
+and [search conditions](SEARCH.md#tablebases).
+
 ## Layout
 
 | File | Contents |

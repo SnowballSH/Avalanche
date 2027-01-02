@@ -177,12 +177,12 @@ earlier; even setting the current size again grows it once. Set `Hash` once.
 - Timing a stage in isolation under V8 needs `node --no-liftoff`: wasm functions are not replaced on
   the stack, so a loop inside one long-running call stays in the baseline compiler's code. `bench`
   is not affected, the search calls its functions many times.
-- Release builds are stripped: ~300 KB of code next to the 25 MB network. The network is in the module
-  once and in linear memory once. The engine reads it in place from the data segment through
-  `EMBEDDED_MODEL` rather than copying it into a second 25 MB buffer, and touches the `@embedFile`
-  bytes at runtime in no other way, which would emit a second copy into the module (a web test asserts
-  the module stays under 1.1x the network size). Linear memory is about 88 MiB in total at the default
-  `Hash`.
+- A stripped Huoshi-E400 build with Zig 0.17.1 produced a 45,945,661-byte module,
+  including the 45,641,344-byte network. The engine reads the network directly from
+  the data segment. A web test checks that the module stays below 1.1 times the
+  network size. With the default `Hash 16`, Node reported 62.25 MiB of linear memory
+  before `avalanche_init()` and 105.56 MiB after it. These numbers measure the size
+  of `memory.buffer`, not the host process's resident memory.
 - `scripts/build_release.sh` writes the module next to the native binaries as `Avalanche-<version>-wasm.wasm`
   ([BUILD.md](BUILD.md), "Release matrix"). It needs a host: build the `web/` package (`npm run build`) or
   implement the small ABI above.
@@ -191,9 +191,13 @@ earlier; even setting the current size again grows it once. Set `Hash` once.
 
 ## Not supported on wasm
 
+The default wasm build advertises 12 UCI options. `Threads` is fixed at 1.
+Like native builds, it accepts `EvalScale` and search parameters by name.
+
+- **EvalFile and NumaPolicy.** The module uses its embedded network and has no worker pool for search.
 - **Syzygy tablebases.** The tables are files that the probing code memory-maps, so `syzygy.supported` is false, all probe paths are compiled
   out, and the Syzygy options are not advertised.
 - **Threads > 1.** Lazy SMP would need shared memory, a `wasi-threads`-style spawn import backed by Web
   Workers, and 64-bit atomics for the TT. Zig rejects 64-bit atomics on wasm32, so the TT lock words
   would first have to be split into 32-bit halves.
-- `datagen`, `genfens`, `tbfilter`: offline tooling with filesystem needs; not referenced by the wasm root.
+- **Native tools.** The wasm interface omits `datagen`, `genfens`, `tbfilter`, `netscale` and the `nnue-*` tools.

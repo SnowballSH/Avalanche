@@ -6,18 +6,18 @@ search one ply deeper to diversify the trees.
 
 ## Persistent thread pool (`src/engine/thread_pool.zig`)
 
-Helpers are created once, when `Threads` is set, and then wait for jobs. Each
-aspiration re-search posts a `search` job to every helper and `stop_helpers`
+Helpers are created once, when `Threads` is set, and then wait for jobs. At depths above one, each
+aspiration attempt posts a `search` job to every helper and `stop_helpers`
 waits for them to go idle again, instead of spawning and joining one OS thread
 (with a 64 MiB stack) per helper per re-search, which happened dozens of times
 per move and became the dominant cost at high thread counts.
 
 A worker owns its `Searcher`: the worker thread allocates and initialises it
-after NUMA placement, so its 12.6 MiB of tables are first touched, and
-therefore physically allocated, on the node the thread runs on. The largest
-of them, the evaluator's 10 MiB block and the 1.9 MiB of quiet-move histories, are
-on huge pages where the OS has them; docs/MEMORY.md lists what lives where. The main thread's `Searcher` is
-created by the UCI thread, which is not bound, so its tables are not placed.
+after NUMA placement. This lets a helper first touch its private data on its assigned node.
+With Huoshi-E400, Linux rounds the evaluator and quiet-move histories to 10 MiB and
+2 MiB respectively. See [Memory](MEMORY.md#what-is-large) for the object sizes and page policy.
+The unbound UCI thread creates the main searcher's tables, so their initial
+placement depends on the operating system.
 `ucinewgame` resets all helpers' heuristics in parallel on their own threads.
 Lowering `Threads` shuts down surplus workers and frees their tables. When the
 OS refuses a thread, the pool keeps the helpers it could start, and setting
@@ -329,15 +329,11 @@ callers are on the UCI thread, which never is.
 
 On single-node machines and on other operating systems, placement is a no-op.
 
-Not done (possible future work): replicating the network weights per node
-(Stockfish-style). The 25 MB network is shared and read-only: one block of
-large memory behind the `weights.MODEL` pointer (docs/MEMORY.md), first
-touched by the UCI thread. On a two-socket machine half of the threads fetch
-it from the other node whenever a row has left their cache, and with several
-MiB of private tables per thread competing for each shared L3 that happens
-often; a replica per node would turn those fetches into local ones. The rows
-are read sequentially, so the prefetcher hides most of the extra latency; the
-gain has not been measured. It needs the evaluator to reach the weights
+One possible optimisation is to replicate the network per NUMA node. Threads currently
+share the 43.53 MiB Huoshi-E400 model and 8.25 MiB of compact rows. The UCI thread
+first touches these blocks. On a multi-socket machine, a cache miss can therefore
+require a remote memory access. Replication could turn those accesses into local reads.
+The gain has not been measured. It needs the evaluator to reach the weights
 through a per-searcher pointer instead of a global. The transposition table
 is shared by design: part `i` of a new table is backed on a thread bound like
 search thread `i`, with the limits docs/MEMORY.md lists.

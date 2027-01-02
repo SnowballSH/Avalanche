@@ -1,9 +1,9 @@
 # Board code
 
-Notes on the position, the move generators, the exchange evaluation and draw detection: what the
-hot paths rely on, and why they are written the way they are. None of this changes a search
-result; `bench` and the tests in `src/tests/board.zig` hold each piece of it to the code it
-replaced.
+Start with [Position](../src/chess/position.zig). To trace a move, follow `play_move`
+through the board edits and the new history entry, then follow `undo_move` back to
+the parent. The [board tests](../src/tests/board.zig) check the resulting state.
+See [Chess960](CHESS960.md) for castling cases where the king and rook paths overlap.
 
 ## Undo stack
 
@@ -146,7 +146,7 @@ the exchange, en passant and king recaptures.
   game plus `MAX_PLY`. It is `unreachable` as well where a history starts over: the `position`
   command (which stops reading moves at `MAX_HISTORY_PLY`), `bench`, a new datagen game and a
   helper adopting the root all append to a history they have just cleared.
-- The repetition scan compares the keys two, four, ... plies back, as far as `fifty + 3`. It is
+- The repetition scan compares keys two, four, … entries back, up to `fifty + 3` entries. It is
   not narrowed to `4 ..= fifty`, although no real game repeats outside that window: a null move
   adds to the fifty-move counter without adding a key, so a key two entries back can be a real
   repetition (the side passed twice while the other moved a piece out and back), and callers

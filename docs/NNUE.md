@@ -1,12 +1,13 @@
 # NNUE
 
-Avalanche has one feature transformer and two output heads. A build runs one head, fixed at compile
-time.
+Avalanche selects one network architecture at build time. The embedded file determines
+the output head, accumulator width and relation features. Set the king bucket count
+separately with `-Dbuckets` (default 16).
 
-| Head | Network | Selected by |
+| Head | Network | Example build flag |
 |---|---|---|
-| single | `(768x16hm -> 1024)x2 -> SCReLU -> 1x8` | `-Dhead=single`, `TRAIN_ARCH=single` |
-| multi (default build) | `(768x16hm + threats + pawn pairs -> 512)x2 -> pairwise CReLU -> L1(512 -> 16) -> [CReLU, CReLU²] -> L2(32 -> 32) CReLU -> L3(32 -> 1)`, L1 to L3 x8 | `-Dhead=multi`, `TRAIN_ARCH=multi` |
+| single | `(768x16hm -> 1024)x2 -> SCReLU -> 1x8` | `-Dnet=nets/dianguang-1.nnue` |
+| multi (default build) | `(768x16hm + threats + pawn pairs -> 512)x2 -> pairwise CReLU -> L1(512 -> 16) -> [CReLU, CReLU²] -> L2(32 -> 32) CReLU -> L3(32 -> 1)`, L1 to L3 x8 | `-Dnet=nets/huoshi-e400.nnue` |
 
 `-Dhead` defaults to `auto`: the head of the `-Dnet` file, recognised by its header. So
 `zig build -Dnet=multi.nnue` and `make EVALFILE=multi.nnue` build a multi-layer engine with no other
@@ -18,7 +19,10 @@ Huoshi-E400 is the reordered network from [OpenBench #89](https://openbench.snow
 After the aligned multi-layer head come 59,808 threat rows and 4,560 pawn-pair rows,
 each with 512 signed bytes. Each perspective adds its relation sum before pairwise
 activation. A change of king half rebuilds the relation sums. Otherwise the engine
-updates only affected attacks, defenses and pawn pairs from the parent.
+updates only affected attacks, defences and pawn pairs from the parent.
+Pawn pairs include both colours and only pawns on the same or neighbouring files.
+The table reserves all 4,560 unordered pairs of the 96 colour-square combinations
+on ranks two through seven.
 
 A position that was in check, or whose evaluation came from the evaluation cache, has no
 sums yet. The first evaluation below it computes them (`NNUE.relate`), and every later leaf
@@ -26,30 +30,39 @@ starts from there. When each leaf started at the nearest evaluated ancestor inst
 of the updates crossed seven or more plies, and the bench needed 62.2 million row additions
 and subtractions instead of 34.6 million.
 
-The number of a threat row is the sum of three small table entries (`relations.zig`). A table
-over attacker, square, victim and square would be 2 MB and mostly outside the caches.
+The engine computes a threat row index by adding three table entries
+([`relations.zig`](../src/engine/nnue/relations.zig)). A direct lookup indexed by attacker,
+source square, victim and target square would require 2 MiB.
 
-An update adds or subtracts about 7.6 rows of 12 cache lines for each side. They are fetched
-into the second-level cache as soon as a row is known. Fetching them into the first level is 3.6% slower
-on a Neoverse N1, probably because that cache can wait for fewer lines at once.
+A Huoshi-E400 relation row contains 512 signed bytes, or eight 64-byte cache lines.
+The engine prefetches affected rows for both perspectives into the second-level cache.
+Prefetching into the first level was 3.6% slower on a Neoverse N1.
 
 The width of the summing loop (`BLOCK`) has to stay a power of two. With 192 lanes LLVM takes the
 vectors apart and the whole engine is 79% slower on the N1; with 384 lanes for Zen 4 the loop grows from 360
 to 8,885 lines of assembly.
 
-The 1024-wide multi-layer examples and v2 offsets below describe Dianguang-5.
-Build it with `zig build -Dnet=nets/dianguang-5-reordered.nnue`. Switching between
+The 1024-wide v2 file layout below describes Dianguang-5.
+Build it with `zig build --release=fast -Dnet=nets/dianguang-5-reordered.nnue`. Switching between
 these architectures requires a rebuild because the embedded header fixes the layout.
 
-`setoption name EvalFile` loads a network of the build's architecture and refuses anything else,
-keeping the current network. A multi-layer build answers `WrongArchitecture` to a file with the
-exact size of a single-layer network and no multi-layer header, `NotANetwork` to any other file
-without that header, `UnsupportedHeader` to one whose header differs (or is cut short), and
-`WrongSize` to one with a valid header and another length. A single-layer build answers
-`WrongArchitecture` to a file with the multi-layer header and `WrongSize` to any other length. A
-file is read up to the size of the larger of the two layouts, so that a network of the other
-architecture is still recognised and named as such; a file larger than both is not read at all
-(`StreamTooLong`).
+### Loading a different network
+
+`setoption name EvalFile value <path>` can replace the weights only within the
+architecture selected at build time. If loading fails, the current network stays active.
+The default Huoshi-E400 binary gives these results for the bundled files.
+
+| File under `nets/` | Result | Reason |
+|---|---|---|
+| `huoshi-e400.nnue` | Accepted | Same v3 header and layout |
+| `dianguang-5-reordered.nnue` | `UnsupportedHeader` | v2, width 1024, no relation rows |
+| `dianguang-1.nnue` | `NotANetwork` | Headerless file with a size the 512-wide build does not recognize |
+
+A multi-layer build considers a headerless file to be `WrongArchitecture` only if
+its length matches the single-layer layout **at the build's width and bucket count**.
+A single-layer build rejects the multi-layer magic with `WrongArchitecture`.
+A supported header with the wrong payload length gives `WrongSize`. Files larger
+than both layouts for the build can fail earlier with `StreamTooLong`.
 
 Code: `src/engine/nnue.zig` (accumulators), `src/engine/nnue/eval_cache.zig`,
 `src/engine/nnue/arch.zig` (what the accumulators and both heads share),
@@ -68,7 +81,7 @@ the `nnue-` commands, see "Parity"), `training/src/main.rs` and `training/src/mu
   `-Dbuckets=1` builds an engine for a network without king buckets (bullet's `Chess768`): one
   bucket and no mirroring, so `bucket[k]` and `m` are always 0. The default is `-Dbuckets=16`.
 - **Accumulator.** Per perspective, `acc[i] = l0b[i] + sum over active features f of l0w[f][i]`,
-  i16, `i < 1024`. Quantised by `QA = 255`: 255 is 1.0. The engine keeps every accumulator
+  i16, `i < HIDDEN_SIZE` (512 for Huoshi-E400). Quantised by `QA = 255`: 255 is 1.0. The engine keeps every accumulator
   aligned to 64 bytes, and a head receives it through a pointer type that carries the alignment
   (`arch.AccumulatorPtr`), so the heads' vector loads are aligned loads at every vector width.
 - **Output bucket.** `b = min((piece_count - 2) / 4, 7)` (`arch.output_bucket`).
@@ -90,8 +103,8 @@ writes the result to the cache and to the frame in the same pass. Updates and re
 subtract with wrapping arithmetic: only the finished accumulator has to fit an i16, not every
 partial sum, so the order of the rows is irrelevant.
 
-The frames, the records of their moves and the evaluation cache of a `Position` are one block of
-large memory (docs/MEMORY.md, "What uses it"). A position allocates it once and keeps it through
+The frames, move records, relation cache and evaluation cache share one
+[allocation per position](MEMORY.md#what-uses-it). A position allocates it once and keeps it through
 `reset` and every `set_fen`: the evaluator of the new position takes the block over with an empty
 stack whose bottom frame is marked for a rebuild, and the cache keeps its entries, which hold for
 any position of the same network.
@@ -99,7 +112,7 @@ any position of the same network.
 **Evaluation cache** (`src/engine/nnue/eval_cache.zig`). The network's output is a function of
 the pieces and of the side it is computed for, and the search asks for it again and again for the
 same position: a quiescence node that fails low without a best move is not stored in the
-transposition table, quiescence evaluates before it probes the table, razoring hands a node that
+transposition table, quiescence can evaluate before checking the table for a cutoff, razoring hands a node that
 was just evaluated to quiescence, and every re-search and every new iteration walks over the
 leaves of the one before. Of the 12.57M network evaluations of a `bench` run, 4.70M (37.4%) were of
 a position evaluated earlier in the run. So every `Position` keeps a direct-mapped table of 2^20
@@ -110,10 +123,10 @@ therefore never touched: a vacant entry is all zeros, like a new block. An entry
 bytes: the output in 20 bits and 44 further bits of the Zobrist hash. The largest output any head
 can produce is ±207212 (the single-layer head with weights no trained network has, see there),
 and the most negative 20-bit value is never an output: outputs are stored relative to it, so that
-0 marks an entry that holds nothing. The slot is the low 20 bits of the hash (the transposition
-table uses the high ones), so all 64 bits of the hash decide a hit, against the 32 key bits and
-the index of the transposition table. The evaluations are therefore those of the head except when
-two positions have the same hash, about once in 2^44 probes that land on another position's entry. The
+0 marks an entry that holds nothing. Native builds use the low 20 bits of the key for the slot and the
+remaining 44 bits for verification. WebAssembly uses 17 index bits and the next
+44 bits for verification, leaving three high bits unused. For independent keys
+that map to the same slot, the probability of matching the check is 2⁻⁴⁴. The
 side-to-move key is folded into the hash when the output is asked for the side not to move. The
 scaling the search applies to the output (`EvalScale`, 860/1024, the fifty-move counter) comes
 after the cache, because the counter is not part of the hash. A cache belongs to the network it
@@ -152,8 +165,9 @@ last figure is a direct comparison. Not timed on x86-64.
 
 `negamax` asks before it decides whether to prune the move, which gives the fetch the time of the
 exchange evaluation: another -1.5% (se 0.25), although some fetches are for moves that are then
-pruned. The same step in `quiescence_search`, and fetching for the hash move before the moves are
-generated, showed nothing (-0.5% and -0.3%, se 0.5) and were left out.
+pruned. Quiescence also calls `prefetch_child`, but only after the capture filters.
+Earlier experiments with prefetching before those filters or before move generation
+showed no clear benefit.
 
 **Lazy updates.** `push` (first thing in `play_move`) opens a frame, `record` notes the piece changes
 in it, and `commit` closes it; for a king move it compares the bucket and
@@ -181,7 +195,7 @@ evaluation that misses the cache does the same walk, which is where the frames s
 are computed when a position below them needs them.
 
 Why `commit` computes eagerly on a miss, and does not wait for the evaluation: the rows of an
-update come from all over a 25 MiB table, and in `play_move` that memory traffic overlaps the
+update can come from distant parts of the weight table, and in `play_move` that memory traffic overlaps the
 transposition-table probe of the new node, which is fetched at the same time. Deferred to the
 evaluation, the same work runs after the probe and on the critical path of the head. And without
 the cache there is little to skip: 13.10M of the 13.84M frames of a `bench` run (95%) are
@@ -196,7 +210,7 @@ for 3 s with a 256 MiB hash:
 | deferred to the evaluation, with that cache (a Zen 5 server CPU) | +2.8% | -2.6% |
 | eager on a cache miss, with that cache | +4.7% | +0.3% |
 | eager on a cache miss, 2^16 entries of 8 bytes | +5.1% | +1.7% |
-| eager on a cache miss, 2^17 entries of 8 bytes (what the engine does) | +5.3% | +1.1% |
+| eager on a cache miss, 2^17 entries of 8 bytes (the configuration measured here) | +5.3% | +1.1% |
 
 A frame holds two perspectives. Per frame, 2.0 were computed before; now 1.40 are in `bench`, and
 1.53 at depth 18 with 2^16 entries (1.42 with 2^18). The cache alone gains little on this machine,
@@ -213,15 +227,17 @@ server CPU the prefetch alone had shown nothing with 2^17 entries (`bench` +0.5%
 the table against the fifth: the smaller table stays in the caches better). The measurements were
 taken with 24 output bits and 40 hash bits in an entry.
 
-**Compact feature rows.** An update waits for memory, not for arithmetic: the hottest instructions
-of an update and of a rebuild are the loads of the weight rows, which come from all over a 24 MiB
-table. Of the 12,582,912 feature weights of Dianguang-5 only 46,484 (0.37%) do not fit an `i8`, and
-no row has more than 31 of them. `src/engine/nnue/compact_rows.zig` therefore keeps a second form of
-the table, built whenever a network is installed: each row is 1024 `i8`, the weight clamped to that
-range, followed by a list of corrections (column and what the clamping took off). An update adds the
-widened bytes and then applies the corrections of its rows, so the accumulators are the same to the
-bit. A row is 17 cache lines in the usual case (up to 15 corrections share the line of their count)
-where it was 32. The form costs 14.3 MiB, shared by all threads.
+**Compact feature rows.** Native builds try to encode the piece-square table a second
+way when installing a network. Each row stores `HIDDEN_SIZE` weights clamped to `i8`,
+a four-byte count and space for 47 corrections. Each correction stores the column and
+the difference from the original `i16` weight. Adding the widened bytes and then applying
+the corrections reproduces the wide sum exactly. Relation weights are already `i8` and
+do not need this representation.
+
+| Network | Wide row | Compact row including reserved space | Compact table | Most corrections in a row |
+|---|---:|---:|---:|---:|
+| Huoshi-E400 | 1,024 B | 704 B | 8.25 MiB | 0 |
+| Dianguang-5 | 2,048 B | 1,216 B | 14.25 MiB | 31 |
 
 A rebuild writes its result to two places, the Finny table and the current frame. The corrections
 are applied to the table's copy and each result is stored in both, instead of running the list once
@@ -344,16 +360,20 @@ the L2 and L3 arithmetic, was within 0.54 cp.
 
 ### Integer formula
 
+Let `H` be the accumulator width and `P = H / 2`. Huoshi-E400 uses `H = 512` and
+`P = 256`. For each perspective, add the enabled relation sums to the piece-square
+accumulator before computing the pairwise products.
+
 `>>` is an arithmetic shift (rounds toward minus infinity), so `(x + 2^(n-1)) >> n` rounds to
 nearest, halves up. Everything is i32 except the last line.
 
 ```
-1. Pairwise, 1024 values in 0..127, own first:
-     p[i]       = (clamp(own[i], 0, 255) * clamp(own[i + 512], 0, 255) + 256) >> 9     i < 512
-     p[512 + i] = (clamp(opp[i], 0, 255) * clamp(opp[i + 512], 0, 255) + 256) >> 9
+1. Pairwise, H values in 0..127, own first:
+     p[i]     = (clamp(own[i], 0, 255) * clamp(own[i + P], 0, 255) + 256) >> 9     i < P
+     p[P + i] = (clamp(opp[i], 0, 255) * clamp(opp[i + P], 0, 255) + 256) >> 9
 
 2. L1, for j < 16, with the network's shift e:
-     s[j]  = l1b[b][j] + sum over i < 1024 of p[i] * l1w[b][i / 4][j][i % 4]
+     s[j]  = l1b[b][j] + sum over i < H of p[i] * l1w[b][i / 4][j][i % 4]
      z1[j] = (s[j] + ((1 << e) >> 1)) >> e                  (z1 = s when e = 0)
 
 3. Dual activation, 32 values in 0..8192:
@@ -373,7 +393,7 @@ nearest, halves up. Everything is i32 except the last line.
 ```
 
 Float meaning, which is the trainer's forward pass: with `x = acc / 255`,
-`p = crelu(x[i]) * crelu(x[i + 512])`, `z1 = W1 p + b1`, `h = [crelu(z1), crelu(z1)²]`,
+`p = crelu(x[i]) * crelu(x[i + P])`, `z1 = W1 p + b1`, `h = [crelu(z1), crelu(z1)²]`,
 `a = crelu(W2 h + b2)`, `out = 400 * (W3 a + b3)`, where `crelu(v) = clamp(v, 0, 1)`.
 
 Why 0..127 for the pairwise activations and not 0..255:
@@ -386,12 +406,39 @@ Why 0..127 for the pairwise activations and not 0..255:
 
 The cost is one bit of activation resolution. The `+ 256` makes the product round to nearest
 instead of down (`(255 * 255 + 256) >> 9` is still 127), which removes a bias of half a step on
-each of the 1024 inputs.
+each of the H inputs.
 
 Sparse L1: the engine skips every block of four inputs `p[4n .. 4n + 3]` that is all zero. That
 changes nothing in the sum, only its cost. The weights of one block are 64 adjacent bytes.
 
 ### File layout
+
+The offsets below are in bytes. Both examples have 16 king buckets. The head ends on
+a 64-byte boundary. Version 3 appends one signed byte per column of each relation row.
+
+#### Huoshi-E400 (v3, default)
+
+| Offset | Section | Bytes |
+|---:|---|---:|
+| 0 | Header | 64 |
+| 64 | Piece-square weights | 12,582,912 |
+| 12,582,976 | Feature biases | 1,024 |
+| 12,584,000 | L1 weights | 65,536 |
+| 12,649,536 | L1 biases | 512 |
+| 12,650,048 | L2 weights | 32,768 |
+| 12,682,816 | L2 biases | 1,024 |
+| 12,683,840 | L3 weights | 1,024 |
+| 12,684,864 | L3 biases | 32 |
+| 12,684,896 | Padding | 32 |
+| 12,684,928 | 59,808 threat rows | 30,621,696 |
+| 43,306,624 | 4,560 pawn-pair rows | 2,334,720 |
+
+Total size is 45,641,344 bytes. Compared with the v2 example below, the header fields
+at offsets 8, 20 and 60 are version 3, width 512 and relation mask 3. Mask bit 0 enables
+pawn pairs and bit 1 enables threats. The shipped file has L1 shift 0 at offset 56.
+The L1 weights have 128 blocks per bucket. The numeric formats follow the table below.
+
+#### Dianguang-5 (v2)
 
 | Offset | Section | Type | Count | Stored as |
 |---|---|---|---|---|
@@ -409,7 +456,7 @@ changes nothing in the sum, only its cost. The weights of one block are 64 adjac
 Total 25334400 bytes. The feature transformer is the single-layer one, moved by the 64-byte header.
 L2 inputs `k < 16` are the CReLU values, `k >= 16` their squares.
 
-Header: the 8 bytes `AVALNNUE`, then fourteen u32:
+The v2 header begins with the eight bytes `AVALNNUE`, followed by fourteen little-endian `u32` fields.
 
 | Field | Value |
 |---|---|
@@ -432,15 +479,15 @@ Header: the 8 bytes `AVALNNUE`, then fourteen u32:
 at the offset that follows from the order of its tags.
 
 Version 1 had no L1 shift (it was version 2 with `e = 0` and a reserved field in its place); no
-network of it was ever used.
+version 1 network was shipped.
 
 The engine compares all 64 bytes, except the L1 shift, with the header of its own architecture,
 and requires the shift to be at most 7. Whenever a network becomes the active one, embedded or
 loaded with `EvalFile`, the engine derives `head_multi.Prepared` from it: the shift, and the L2
-weights in the layout of the L2 path of the build (`wide` reads them from the network). A file that does not
-start with `AVALNNUE` is not a multi-layer network: `WrongArchitecture` if it has exactly the size
-of a single-layer file, `NotANetwork` otherwise. One that starts with it but differs later is
-`UnsupportedHeader`. A single-layer file has no header: its first bytes are
+weights in the layout of the L2 path of the build (`wide` reads them from the network).
+For validation errors, see [Loading a different network](#loading-a-different-network).
+
+A single-layer file has no header: its first bytes are
 feature-transformer weights. Change the format version whenever a formula or a section changes.
 
 ### Invariants
@@ -714,8 +761,8 @@ the measurement that decided it:
 The first layer works on blocks of four activations and skips a block only if all four are zero. In
 Dianguang-5 about 97 of the 1024 activations are non-zero, but they fall into 83 of the 256 blocks:
 which neurons share a block is an accident of training. Exchanging two neuron pairs changes nothing
-in the evaluation as long as their feature weights, their biases and their first-layer weights move
-together, so the order is free, and the best one puts neurons that are active together into one block.
+in the evaluation as long as their piece-square weights, relation weights, biases and first-layer
+weights move together, so the order is free, and the best one puts neurons that are active together into one block.
 
 `Avalanche nnue-reorder <net> <positions> <out>` (`src/engine/nnue/neuron_order.zig`) finds such an
 order: it records which neurons are active on the positions, fills the blocks greedily and then
@@ -832,6 +879,12 @@ reliably have AVX-512, and OpenBench workers built with `-Dcpu=native` use the p
 
 ## Training
 
+The trainer in `training/` writes single-layer files or **v2 multi-layer files**.
+It does not train the threat and pawn-pair features of the shipped v3 Huoshi-E400.
+Setting `TRAIN_HIDDEN=512` alone changes the width, not the input features.
+To test a new architecture, build the engine with that checkpoint as `-Dnet`
+before running the network tools or using `EvalFile`.
+
 `scripts/train.sh [data_file ...]` builds the trainer (`training/`, a bullet program) whenever its
 sources are newer than the binary, and runs it from `training/`. The data is the `.viribin` files
 of `TRAIN_DATA_DIR`, or else the bulletformat files given as arguments (`data/training.bin` when
@@ -859,17 +912,16 @@ cargo test --no-default-features
 
 ### Options
 
-A run is configured by environment variables, all optional. The defaults are a short single-layer
-run, not the recipe of the shipped network: that one is multi-layer (`TRAIN_ARCH=multi`) and was
-trained far longer (`TRAIN_SUPERBATCHES`; README.md gives the length of the shipped network's
-run). A net trained with the defaults is refused by `EvalFile` in a default build.
+Configure a run with the environment variables below. The defaults train a single-layer
+network for 40 superbatches. To load that file at runtime, first build a matching
+single-layer engine, for example with `-Dnet=nets/dianguang-1.nnue`.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `TRAIN_NET_ID` | `net` | name of the run, the prefix of its checkpoints |
 | `TRAIN_INPUT` | `buckets16` | `buckets16`, the inputs of "Shared by both heads", or `chess768`, 768 inputs without king buckets (single-layer only) |
 | `TRAIN_ARCH` | `single` | the head, `single` or `multi`; `multi` needs `TRAIN_INPUT=buckets16`. The engine recognises the head of a saved file by its header |
-| `TRAIN_HIDDEN` | 1024 | accumulator width. The engine's is `HIDDEN_SIZE` in `src/engine/nnue/arch.zig`, fixed at build time, and must be the same; `multi` needs a multiple of 8 |
+| `TRAIN_HIDDEN` | 1024 | Use 1024 for single-layer files. The multi-layer trainer accepts multiples of 8. The engine supports 384, 512, 768 and 1024. |
 | `TRAIN_FACTORISER` | on | `1`, `true`, `yes` or `on` trains a factoriser shared by the king buckets, which is added to the feature weights when a net is saved; anything else is off. `buckets16` only |
 | `TRAIN_L1_SPARSITY` | 0 (off) | `multi` only, see "Multi-layer runs" |
 | `TRAIN_SUPERBATCHES` | 40 | length of the run |
@@ -981,7 +1033,8 @@ The trainer writes the file the engine reads, and nothing in it depends on how t
 inference: the compact rows and the prepared head are made from it when a network is installed. The steps
 from a multi-layer checkpoint to a release:
 
-1. `Avalanche nnue-parity <checkpoint>/quantised.bin` ("Parity"). Its line `compact feature rows` should say
+1. Build with `zig build --release=fast -Dnet=<checkpoint>/quantised.bin`. Run
+   `zig-out/bin/Avalanche nnue-parity <checkpoint>/quantised.bin` ("Parity"). Its line `compact feature rows` should say
    `yes`. If a single row has more than 47 weights outside an `i8`, the engine uses the 16-bit rows for all of
    them ("Compact feature rows"): the same evaluations, but for a network like Dianguang-5 about 11% more time
    per node. Then raise `MAX_CORRECTIONS` in `src/engine/nnue/compact_rows.zig` in steps of 16, each one more
@@ -991,7 +1044,8 @@ from a multi-layer checkpoint to a release:
    positions of the engine's games, one FEN per line. Same evaluations, about 2% less time per node. `<out>` must
    not exist. To install the result, name it `quantised.bin` in a directory of its own: the directory's name
    becomes the name of the network.
-3. `Avalanche netscale` (docs/DATAGEN.md) against the network it replaces. The margins of the search are fixed
+3. Run [`netscale`](DATAGEN.md#network-eval-scale) against a reference with the same architecture.
+   A v2 checkpoint cannot be compared directly against Huoshi-E400 with this tool. The margins of the search are fixed
    numbers of centipawns, so an SPRT of a network with another scale needs the `EvalScale` it prints.
 4. `scripts/install_net.sh <directory>` makes it the default and refreshes the bench count. If the SPRT ran with
    an `EvalScale` other than the default, make that value `DEFAULT_EVAL_SCALE` in `src/engine/hce.zig` first, or
@@ -1108,6 +1162,18 @@ the SIMD paths, the mean number of non-zero L1 blocks and the time of each stage
 "Performance"). Its checksum is the sum of every evaluation it timed, modulo 2⁶⁴ and printed
 unsigned, so it is a string of digits for every network.
 
+For a quick check from the repository root, run the following with the default build.
+
+```sh
+zig-out/bin/Avalanche nnue-parity nets/huoshi-e400.nnue bench
+```
+
+Across 50 bench positions, Huoshi-E400 produced zero incremental mismatches.
+The mean absolute difference from the float forward pass was 3.271 cp (maximum
+12.907 cp). With quantised pairwise products it was 0.252 cp (maximum 0.564 cp).
+These comparisons use the same saved weights and do not measure error against
+the original unquantised checkpoint.
+
 ### Tolerances
 
 | Comparison | Tolerance | Measured on random weights |
@@ -1161,6 +1227,9 @@ format mean what this document says.
 cd training
 TRAIN_ARCH=multi TRAIN_NET_ID=parity TRAIN_SUPERBATCHES=4 TRAIN_SAVE_RATE=4 \
     TRAIN_DATA_DIR=/path/to/viribin ../scripts/train.sh
+
+# Build a matching v2 engine from the repository root.
+(cd .. && zig build --release=fast -Dnet=training/checkpoints/parity-4/quantised.bin)
 
 # 2. The trainer's own evaluation of the bench positions, from the unquantised checkpoint.
 ../zig-out/bin/Avalanche nnue-parity checkpoints/parity-4/quantised.bin bench verbose \

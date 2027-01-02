@@ -1,7 +1,7 @@
 # Build
 
-Avalanche builds with Zig 0.17.0 and nothing else: the engine, its Syzygy probing code
-(`src/syzygy`, docs/SYZYGY.md) included, is Zig, and `build.zig.zon` has no dependencies.
+The minimum Zig version is 0.17.0. A native engine build needs only Zig and the
+network files included in this repository. Run the following from the repository root.
 
 ```sh
 zig build --release=fast      # zig-out/bin/Avalanche, for the CPU of this machine
@@ -10,7 +10,7 @@ zig build test                # unit tests, Debug
 zig build test -Doptimize=fast
 zig build test-exe            # zig-out/bin/avalanche-tests, the unit tests as a binary
 zig build wasm --release=fast # zig-out/web/avalanche.wasm (docs/WASM.md)
-make EXE=name [EVALFILE=net]  # what OpenBench runs, see below
+make EXE=Avalanche            # OpenBench can also pass EVALFILE=path/to/net.nnue
 ```
 
 `test-exe` is for a machine other than the one that builds: with `-Dtarget=aarch64-linux-gnu`, say,
@@ -30,15 +30,18 @@ the binary is copied there and run.
 
 The default network is named in one place, the `DEFAULT_NET` line of `build.zig`.
 `scripts/install_net.sh <checkpoint directory>` copies the checkpoint's `quantised.bin` to
-`nets/<checkpoint name>.nnue`, rewrites that line and runs `scripts/update_bench.sh`;
-`scripts/openbench_build_check.sh` reads it.
+`nets/<checkpoint name>.nnue`, rewrites that line and refreshes `bench.nodes` and
+`nnue-speed.checksum` via `scripts/update_bench.sh`. The OpenBench check reads the same `DEFAULT_NET` line.
 
 ## What a release build is compiled with
 
 `--release=fast` selects `ReleaseFast`. `build.zig` drops the frame pointers of such a build and
-leaves every other code generation option to the compiler. All Zig code is one LLVM module, so calls between files are inlined without LTO; the C
-code is a second object (`-O3 -std=gnu11`) that the search never enters outside a tablebase probe.
-What the compiler resolves, read off the binaries, and what changing it does:
+otherwise uses the compiler defaults unless a flag such as `-Dstrip=true` overrides them.
+The engine and its [Syzygy probe](SYZYGY.md) compile together as Zig code. Native builds
+link libc for the allocator.
+
+The experiments below used commit `870eeab` with the build changes under test.
+That revision still used the C version of Pyrrhic.
 
 | Setting | What `--release=fast` gives | Changed to | Effect |
 |---|---|---|---|
@@ -92,8 +95,9 @@ easy to get wrong:
 
 ## Release matrix
 
-`scripts/build_release.sh` builds one binary per row into `artifacts/bin`, named
-`Avalanche-<version>-<binary>`, and the wasm module. Linux binaries are static (musl).
+`scripts/build_release.sh` produces 16 native binaries and one WebAssembly module in `artifacts/bin`.
+Each platform inside braces in the table below produces a separate binary named
+`Avalanche-<version>-<binary>` (with `.exe` on Windows). Linux binaries are static (musl).
 
 ```sh
 scripts/build_release.sh                  # every binary, the wasm module and artifacts/build.zip
@@ -208,6 +212,9 @@ macOS the NEON ones; Windows would be x86 a second time. On Linux the job also c
 formatting, `zig fmt --check src build.zig build.zig.zon`, and runs the tests once more with
 `-Dnet=nets/dianguang-1.nnue`, a single-layer network: the tests that evaluate positions reach only the
 head of the embedded network, which by default is the multi-layer one (docs/NNUE.md, "Tests").
+
+Linux also runs `zig build test -Dtuning=true -Dtest-filter='options:'` to verify that
+the tuning build advertises the extra options and accepts the same commands.
 
 The job `tiers` runs the release script on every pull request, with `VERSION=ci`: a fixed version
 lets unchanged sources be cache hits, and the binaries a runner executes must report it.

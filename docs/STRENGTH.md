@@ -6,31 +6,28 @@
 
 ## Model (`src/engine/strength.zig`)
 
-A limited engine at (possibly fractional) level `L`:
+For a level `L` below 20, possibly fractional, the engine makes three adjustments.
 
-1. searches at most `1 + floor(L)` plies deep;
-2. searches `max(MultiPV, 2 + floor((20 - L) / 3))` MultiPV lines, so weaker
-   levels consider more candidates (`MIN_CANDIDATES` and
-   `LEVELS_PER_EXTRA_CANDIDATE`). The extra candidate lines are searched but
-   not reported: `info` lines show only the lines `MultiPV` asks for;
-3. after the search, samples one candidate line with probability proportional
-   to `exp(-(best - score) / T)` where `T = 2 + 0.6 * (20 - L)^2` centipawns
-   (`BASE_TEMPERATURE` and `TEMPERATURE_PER_HANDICAP_SQUARED`; scores clamped
-   to ±2000, `DECISIVE_CLAMP`, so mates stay comparable). `T` is the score gap
-   at which a candidate becomes e times less likely. The quadratic keeps
-   near-full levels from conceding even small gaps (level 19: `T = 2.6`)
-   while level 0 (`T = 242`) picks almost uniformly among its candidates.
+1. **Depth.** Iterative deepening stops at a target of `1 + floor(L)` plies.
+   Extensions and quiescence can search deeper.
+2. **Candidates.** The engine searches `max(MultiPV, 2 + floor((20 - L) / 3))`
+   lines, capped by the number of eligible root moves. It reports only the
+   requested `MultiPV` lines.
+3. **Choice.** The engine clamps each score to ±2000 and samples a line with
+   weight `exp(-(best - score) / T)`. The temperature `T = 2 + 0.6 * (20 - L)^2`
+   uses internal score units. A move trailing by `T` has about 37% of the best
+   move's weight.
 
-Low levels therefore both see little and often choose clearly inferior moves;
-high levels almost always play the best move of a slightly shallower search.
-The `ponder` move reported with `bestmove` comes from the chosen line.
+At level 19, `T = 2.6`, so even a small gap favours the best move. At level 0,
+`T = 242`, so several moves with similar scores have nearly equal chances.
+The engine looks for a ponder reply on the chosen line, with the usual
+[transposition-table fallback](UCI.md#search-integration).
 
 ## Elo mapping
 
 `UCI_Elo` in `[1320, 3000]` maps linearly onto levels `[0, 20]`, so the
 maximum (and default) Elo is full strength even when `UCI_LimitStrength` is
-on. The mapping is **not calibrated** against a rating list; treat Elo values as a monotone
-strength dial. Calibrating it requires gauntlets against anchored engines at a
-fixed time control and fitting the level→Elo curve; the named constants at the
-top of `strength.zig` (the ones above, `MIN_ELO` and `MAX_ELO`) are the knobs
-to adjust.
+on. The mapping is **not calibrated** against a rating list. Treat Elo as a
+strength setting. Calibration would require matches against rated engines at a
+fixed time control and fitting a curve to the results. The constants at the
+top of `strength.zig` define the bounds and sampling parameters.
