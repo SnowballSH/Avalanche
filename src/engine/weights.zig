@@ -177,7 +177,14 @@ fn prepare() void {
 
 pub const EMBEDDED_NAME = "<embedded>";
 
-pub const ARCHITECTURE = std.fmt.comptimePrint("{d}x{d}->{d}->{s}", .{ arch.FEATURES_PER_BUCKET, NUM_INPUT_BUCKETS, HIDDEN_SIZE, head.DESCRIPTION });
+pub const ARCHITECTURE = std.fmt.comptimePrint("{d}x{d}{s}{s}->{d}->{s}", .{
+    arch.FEATURES_PER_BUCKET,
+    NUM_INPUT_BUCKETS,
+    if (arch.threats) "+threats" else "",
+    if (arch.pairs) "+pawn-pairs" else "",
+    HIDDEN_SIZE,
+    head.DESCRIPTION,
+});
 
 var active_name_buf: [std.Io.Dir.max_name_bytes]u8 = undefined;
 var active_name: []const u8 = build_options.net_name;
